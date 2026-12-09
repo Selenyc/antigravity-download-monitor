@@ -1,0 +1,24 @@
+{
+  "name": "download-monitor",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Antigravity MCP App 与 agydl CLI 共用的本地 aria2c 下载队列",
+  "license": "MIT",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "build": "node ui/build.mjs",
+    "test": "node --test test/unit.mjs test/e2e.mjs",
+    "test:unit": "node --test test/unit.mjs",
+    "test:e2e": "node --test test/e2e.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "proper-lockfile": "4.1.2",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/ext-apps": "1.7.5",
+    "esbuild": "^0.27.0"
+  }
+}

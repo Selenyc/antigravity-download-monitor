@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>下载监控</title>
+  <style>/* INLINE_CSS */</style>
+</head>
+<body>
+  <main>
+    <header class="summary">
+      <div>
+        <h1>下载监控</h1>
+        <p class="engine-line"><span id="engine-dot"></span><span id="engine">正在连接 aria2c…</span></p>
+        <p id="default-dir" class="dim"></p>
+      </div>
+      <dl class="stats">
+        <div><dt>总速度</dt><dd id="speed">—</dd></div>
+        <div><dt>活跃 / 排队</dt><dd id="counts">—</dd></div>
+      </dl>
+    </header>
+
+    <form id="add" class="quick-add" aria-label="快捷下载">
+      <label for="url">下载地址</label>
+      <input id="url" name="url" required placeholder="粘贴 URL 或磁力链接" spellcheck="false" autocomplete="off" inputmode="url">
+      <div class="add-options">
+        <label class="dir-field">保存目录
+          <input id="directory" name="directory" placeholder="留空则保存到默认目录" spellcheck="false" autocomplete="off">
+        </label>
+        <button type="submit" id="submit" class="primary" disabled>开始下载</button>
+      </div>
+    </form>
+    <p id="feedback" class="feedback" role="status" hidden></p>
+
+    <section aria-labelledby="active-heading">
+      <div class="section-heading"><h2 id="active-heading">进行中 / 排队</h2></div>
+      <div id="active-list" class="task-list"></div>
+      <p id="active-empty" class="empty">暂无进行中或排队任务</p>
+    </section>
+
+    <section aria-labelledby="stopped-heading">
+      <div class="section-heading">
+        <h2 id="stopped-heading">已停止</h2>
+        <button id="clear" type="button" disabled>清空已完成</button>
+      </div>
+      <div id="stopped-list" class="task-list"></div>
+      <p id="stopped-empty" class="empty">暂无已完成、失败或已取消任务</p>
+    </section>
+  </main>
+  <script>/* INLINE_JS */</script>
+</body>
+</html>
