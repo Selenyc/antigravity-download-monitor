@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - run: npm ci
+      - run: npm run build
+      - name: Prepare aria2 for end-to-end tests
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'aria2-1.37.0-win-64bit-build1.zip'
+          $destination = Join-Path $env:RUNNER_TEMP 'download-monitor-test-aria2'
+          $url = 'https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0-win-64bit-build1.zip'
+          Invoke-WebRequest -Uri $url -OutFile $zip -TimeoutSec 60
+          $expected = '67d015301eef0b612191212d564c5bb0a14b5b9c4796b76454276a4d28d9b288'
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash -ne $expected) {
+            throw 'aria2 test binary archive checksum mismatch'
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $destination
+          $aria = Get-Item -LiteralPath (Join-Path $destination 'aria2-1.37.0-win-64bit-build1/aria2c.exe')
+          "ARIA2C_PATH=$($aria.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - run: npm test
+      - name: Stage production dependencies and pack the plugin
+        run: node scripts/pack-release.mjs --out-dir dist-release
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-x64-plugin
+          path: |
+            dist-release/antigravity-download-monitor-*-windows-x64-plugin.zip
+            dist-release/SHA256SUMS.txt
+          if-no-files-found: error
+          overwrite: true

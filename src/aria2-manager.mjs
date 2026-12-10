@@ -40,7 +40,8 @@ export async function findAria2() {
   for (const candidate of search.filter(Boolean)) {
     if ((await stat(candidate).catch(() => null))?.isFile()) return path.resolve(candidate);
   }
-  throw new Error(`找不到 ${ARIA2C}，请运行 scripts/install.ps1，或设置 ARIA2C_PATH。`);
+  const installHint = process.platform === 'win32' ? '可运行 winget install --id aria2.aria2 -e，或' : '请安装 aria2，或';
+  throw new Error(`找不到 ${ARIA2C}。${installHint}设置 ARIA2C_PATH 指向 aria2 可执行文件。`);
 }
 
 async function readJson(file) {

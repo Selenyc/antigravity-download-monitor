@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "download-monitor": {
+    "agydl": {
       "command": "node",
       "args": ["${PLUGIN_ROOT}/src/server.mjs", "--data-dir=${PLUGIN_DATA}"]
     }

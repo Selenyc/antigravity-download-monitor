@@ -4,84 +4,105 @@ param()
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
+if (-not $IsWindows) { throw '此安装脚本适用于 Windows。' }
+
 $project = Split-Path -Parent $PSScriptRoot
 $profileRoot = [Environment]::GetFolderPath('UserProfile')
-$target = Join-Path $profileRoot '.gemini/config/plugins/download-monitor'
+$config = Join-Path $profileRoot '.gemini/config'
+$plugins = Join-Path $config 'plugins'
+$target = Join-Path $plugins 'download-monitor'
 $cliRoot = Join-Path $profileRoot '.local/bin'
 $cli = Join-Path $cliRoot 'agydl.cmd'
 $shim = Join-Path $project 'bin/agydl.cmd'
-$npmOptions = @('--registry=https://registry.npmjs.org', '--fetch-timeout=20000', '--fetch-retries=1', '--no-audit', '--no-fund')
-$downloadDir = if ($env:AGYDL_DEFAULT_DIR) { $env:AGYDL_DEFAULT_DIR } else { Join-Path $profileRoot 'Downloads' }
 
-if ([Environment]::OSVersion.Platform -ne 'Win32NT') { throw '此安装脚本适用于 Windows。' }
+if ($project -eq $target -or $project.StartsWith($target + '\', [StringComparison]::OrdinalIgnoreCase)) {
+    throw '请从解压后的发布包或仓库目录运行安装脚本。'
+}
 if (-not (Get-Command agy -ErrorAction SilentlyContinue)) {
-    throw '未找到 agy。安装脚本需要 Antigravity 自带的宿主 CLI（agy）来校验和启用插件；装好 Antigravity 后重新运行，或先手工启用插件。'
+    throw '未找到 agy。请安装 Antigravity，并将宿主 CLI 加入 PATH。'
+}
+if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
+    throw '未找到 node。请安装 Node.js 22 或更新版本。'
 }
 if ((Test-Path -LiteralPath $cli) -and (Get-FileHash -LiteralPath $cli).Hash -ne (Get-FileHash -LiteralPath $shim).Hash) {
     throw "已有其他 agydl 启动脚本，安装已暂停：$cli"
 }
-Push-Location -LiteralPath $project
-try { & npm.cmd ci @npmOptions } finally { Pop-Location }
 
-# Fetch only aria2's official portable release when no suitable executable is present.
-$portable = Join-Path $project 'bin/aria2c.exe'
-$manager = Join-Path $project 'src/aria2-manager.mjs'
-$ariaPath = & node --input-type=module -e 'import { pathToFileURL } from "node:url"; const { findAria2 } = await import(pathToFileURL(process.argv[1]).href); try { console.log(await findAria2()); } catch {}' $manager
+$ariaPath = if ($env:ARIA2C_PATH -and (Test-Path -LiteralPath $env:ARIA2C_PATH.Trim('"') -PathType Leaf)) {
+    (Get-Item -LiteralPath $env:ARIA2C_PATH.Trim('"')).FullName
+} else {
+    (Get-Command aria2c.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+}
 if (-not $ariaPath) {
-    $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/aria2/aria2/releases/latest' -TimeoutSec 20
-    $asset = $release.assets | Where-Object { $_.name -match '^aria2-.*-win-64bit-build\d+\.zip$' } | Select-Object -First 1
-    if (-not $asset) { throw '当前 aria2 官方发布中没有 Windows x64 便携包。' }
-    $archive = Join-Path ([IO.Path]::GetTempPath()) ('download-monitor-' + [guid]::NewGuid() + '.zip')
-    try {
-        Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $archive -TimeoutSec 60
-        if ($asset.digest -match '^sha256:(?<hash>[a-f0-9]{64})$') {
-            $expectedHash = $Matches.hash
-            if ((Get-FileHash -LiteralPath $archive).Hash -ne $expectedHash) { throw 'aria2 压缩包校验失败。' }
-        } else {
-            Write-Warning "GitHub API 未返回 $asset.name 的 SHA-256 摘要，本次跳过完整性校验。请确认下载来自 aria2 官方发布页，必要时自行核对哈希。"
-        }
-        $zip = [IO.Compression.ZipFile]::OpenRead($archive)
-        try {
-            $entry = $zip.Entries | Where-Object { $_.Name -eq 'aria2c.exe' } | Select-Object -First 1
-            if (-not $entry) { throw '官方压缩包缺少 aria2c.exe。' }
-            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $portable, $false)
-        } finally { $zip.Dispose() }
-    } finally {
-        if (Test-Path -LiteralPath $archive) { Remove-Item -LiteralPath $archive }
-    }
-    $ariaPath = $portable
+    throw '未找到 aria2c.exe。请运行 winget install --id aria2.aria2 -e 后重开终端，或将 ARIA2C_PATH 设为 aria2c.exe 的完整路径。'
 }
-
 Write-Host "aria2c $ariaPath"
-New-Item -ItemType Directory -Force -Path $downloadDir | Out-Null
-Write-Host "默认下载目录 $downloadDir"
-Push-Location -LiteralPath $project
-try {
-    & npm.cmd run build
-    & agy plugin validate --strict .
-} finally { Pop-Location }
 
-New-Item -ItemType Directory -Path $target -Force | Out-Null
-if ($target -ne $project) {
-    $components = @('assets', 'bin', 'dist', 'rules', 'scripts', 'skills', 'src', 'test', 'ui', 'mcp_config.json', 'package.json', 'package-lock.json', 'README.md', 'README.zh-CN.md', 'LICENSE')
-    foreach ($component in $components) {
-        Copy-Item -LiteralPath (Join-Path $project $component) -Destination $target -Recurse -Force
+$app = Get-Item -LiteralPath (Join-Path $project 'dist/app.html') -ErrorAction SilentlyContinue
+if (-not $app -or $app.PSIsContainer -or $app.Length -eq 0) {
+    if (Test-Path -LiteralPath (Join-Path $project 'ui/build.mjs') -PathType Leaf) {
+        throw '源码目录缺少有效的 dist/app.html。请先运行 npm ci 和 npm run build，再运行安装脚本。'
+    }
+    throw '发布包缺少有效的 dist/app.html。请重新下载并完整解压 Releases 中的插件 ZIP。'
+}
+if (-not (Test-Path -LiteralPath (Join-Path $project 'node_modules/@modelcontextprotocol/sdk/package.json') -PathType Leaf)) {
+    if (Test-Path -LiteralPath (Join-Path $project 'ui/build.mjs') -PathType Leaf) {
+        throw '源码目录缺少生产依赖。请先运行 npm ci，再运行安装脚本。'
+    }
+    throw '发布包缺少生产依赖。请重新下载并完整解压 Releases 中的插件 ZIP。'
+}
+
+$old = Get-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
+if ($old -and (-not $old.PSIsContainer -or ($old.Attributes -band [IO.FileAttributes]::ReparsePoint))) {
+    throw "目标应为普通目录：$target"
+}
+
+New-Item -ItemType Directory -Path $plugins -Force | Out-Null
+$work = (New-Item -ItemType Directory -Path (Join-Path $config ('.download-monitor-' + [guid]::NewGuid()))).FullName
+$stage = Join-Path $work 'stage'
+$backup = Join-Path $work 'backup'
+$oldMoved = $false
+$dataMoved = $false
+$installedNew = $false
+$keepBackup = $false
+try {
+    & node (Join-Path $project 'scripts/runtime-files.mjs') $stage
+    & agy plugin validate --strict $stage
+    if ($old) {
+        [IO.Directory]::Move($target, $backup)
+        $oldMoved = $true
+        # Keep data from installs that used the plugin-local fallback.
+        $oldData = Join-Path $backup 'data'
+        if (Test-Path -LiteralPath $oldData -PathType Container) {
+            [IO.Directory]::Move($oldData, (Join-Path $stage 'data'))
+            $dataMoved = $true
+        }
+    }
+    [IO.Directory]::Move($stage, $target)
+    $installedNew = $true
+    & agy plugin validate --strict $target
+    & agy plugin enable download-monitor
+    $installed = @(& agy plugin list --json | ConvertFrom-Json | Where-Object { $_.name -eq 'download-monitor' })
+    if ($installed.Count -ne 1 -or -not $installed[0].enabled) {
+        throw 'Antigravity 未发现启用的 download-monitor 插件。'
+    }
+} catch {
+    $keepBackup = $oldMoved
+    if ($installedNew) { [IO.Directory]::Move($target, $stage) }
+    if ($dataMoved) { [IO.Directory]::Move((Join-Path $stage 'data'), $oldData) }
+    if ($oldMoved) { [IO.Directory]::Move($backup, $target) }
+    $keepBackup = $false
+    throw
+} finally {
+    if ($keepBackup) {
+        Write-Warning "自动恢复未完成，原安装备份位于 $backup"
+    } else {
+        Remove-Item -LiteralPath $work -Recurse -Force
     }
 }
-Push-Location -LiteralPath $target
-try {
-    & npm.cmd ci --omit=dev @npmOptions
-} finally { Pop-Location }
-if ($target -ne $project) {
-    Copy-Item -LiteralPath (Join-Path $project 'plugin.json') -Destination $target -Force
-}
-& agy plugin validate --strict $target
-& agy plugin enable download-monitor
-$installed = @(& agy plugin list --json | ConvertFrom-Json | Where-Object { $_.name -eq 'download-monitor' })
-if ($installed.Count -ne 1 -or -not $installed[0].enabled) { throw 'Antigravity 未发现启用的 download-monitor 插件。' }
 
 New-Item -ItemType Directory -Path $cliRoot -Force | Out-Null
-Copy-Item -LiteralPath $shim -Destination $cli
+Copy-Item -LiteralPath $shim -Destination $cli -Force
 $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
 $normalized = @($userPath -split ';' | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_.Trim('"')).TrimEnd('\') })
 if ($normalized -notcontains $cliRoot) {

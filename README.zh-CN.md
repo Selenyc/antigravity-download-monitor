@@ -1,5 +1,8 @@
 # download-monitor
 
+[![CI](https://github.com/Selenyc/antigravity-download-monitor/actions/workflows/ci.yml/badge.svg)](https://github.com/Selenyc/antigravity-download-monitor/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Selenyc/antigravity-download-monitor)](https://github.com/Selenyc/antigravity-download-monitor/releases)
+
 [English](README.md) | [简体中文](README.zh-CN.md)
 
 一个 Antigravity 插件，把本机的下载队列摆在明面上：侧边栏里的 MCP App 面板，加上命令行工具 `agydl`，两者通过同一个 aria2c 实例的 JSON-RPC 接口工作。
@@ -14,31 +17,43 @@ MCP 服务（`src/server.mjs`）和 CLI（`bin/agydl.mjs`）连的是同一个�
 
 ## 前置要求
 
-- Windows。安装脚本和 `agydl.cmd` 只能在 Windows 上用；管理器按 `process.platform` 选择 `aria2c.exe` 或 `aria2c`。
-- Node.js 22 及以上。
-- Antigravity，并且 `agy` 在 `PATH` 里。
-- aria2c。`scripts/install.ps1` 找不到时会下载官方的 Windows x64 便携版。
+- Windows x64、PowerShell 7 和 Node.js 22 或更新版本。
+- 安装 Antigravity，并确保终端能找到 `agy`。
+- aria2 需要单独安装，插件 ZIP 不含 aria2 可执行文件。运行 `winget install --id aria2.aria2 -e` 后重开终端，也可以手动安装官方版本，将用户环境变量 `ARIA2C_PATH` 设为 `aria2c.exe` 的完整路径。修改用户环境变量后重启 Antigravity。
 
-## 安装
+## 从 Releases 下载安装（推荐）
 
-把仓库克隆到本地（或下载压缩包解包），在目录里运行安装脚本：
+1. 打开 [Releases](https://github.com/Selenyc/antigravity-download-monitor/releases)，下载同一版本的 `antigravity-download-monitor-v<version>-windows-x64-plugin.zip` 和 `SHA256SUMS.txt`。
+2. 用 PowerShell 执行下面的命令，把示例文件名换成下载的文件名。ZIP 已包含构建好的面板和生产依赖。
 
 ```powershell
-git clone https://github.com/ysc2067/antigravity-download-monitor.git
-cd antigravity-download-monitor
-pwsh -File scripts/install.ps1
+$zip = 'antigravity-download-monitor-v1.0.0-windows-x64-plugin.zip'
+$hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+if ("$hash  $zip" -cne (Get-Content -Raw -LiteralPath SHA256SUMS.txt).TrimEnd()) {
+    throw '发布包 SHA-256 校验失败。'
+}
+Expand-Archive -LiteralPath $zip -DestinationPath .\download-monitor-release
+pwsh -NoProfile -File .\download-monitor-release\scripts\install.ps1
 ```
 
-脚本依次执行 `npm ci`、按需下载 aria2c、构建 `dist/app.html`、用 `agy plugin validate --strict` 校验插件、把插件复制到 `%USERPROFILE%\.gemini\config\plugins\download-monitor` 并在那里安装生产依赖、启用插件，最后把 `agydl.cmd` 放进 `%USERPROFILE%\.local\bin`（这个目录不在用户 `PATH` 里时补上）。
+脚本会用 `agy plugin validate --strict` 校验插件，安装到 `%USERPROFILE%\.gemini\config\plugins\download-monitor` 并启用。命令行入口 `agydl.cmd` 安装到 `%USERPROFILE%\.local\bin`，脚本会将这个目录加入用户 `PATH`。安装后重启 Antigravity，并在新终端里使用 `agydl`。
 
-只想在本地目录里跑，不安装：
+### 从源码安装
 
 ```powershell
+git clone https://github.com/Selenyc/antigravity-download-monitor.git
+cd antigravity-download-monitor
 npm ci
 npm run build
+pwsh -NoProfile -File scripts/install.ps1
 ```
 
-`dist/` 不进版本库。启动 MCP 服务前要先构建，`src/server.mjs` 是在收到资源请求时才读 `dist/app.html` 的。
+本地开发时，执行 `npm ci` 和 `npm run build` 后即可启动 MCP 服务。
+
+### 升级与卸载
+
+- 升级时先关闭 Antigravity，将新 ZIP 解压到新目录后运行安装脚本。脚本替换插件文件，保留插件目录内作为备用位置的 `data/`。宿主提供的数据目录独立存放。
+- 卸载时先在 Antigravity 禁用插件，或运行 `agy plugin disable download-monitor`。关闭 Antigravity 后删除 `%USERPROFILE%\.gemini\config\plugins\download-monitor` 和 `%USERPROFILE%\.local\bin\agydl.cmd`。如果要删除任务记录和会话数据，请按下方步骤操作。插件目录内有备用 `data/` 时，先停止对应的 aria2c 进程再删除插件目录。
 
 ## CLI
 
@@ -98,9 +113,11 @@ agydl pause|resume|cancel <gid> [--json]
 
 所有操作都以你的账户权限运行。下载工具接受任意目标路径，所以能调用 `start_download` 或 `app_add_download` 的模型，可以把文件写到你有权写的任何位置。不是你主动要求的下载，先看清路径再放行。
 
-自定义请求头会落盘。`data/jobs/<gid>.json` 以 0600 权限写入，保存 URL、目录、文件名、请求头和代理，供失败的任务重试用。带 `Authorization` 或 `Cookie` 的请求头因此会把凭据留在这个文件里，直到任务记录被删除，而移除下载结果时会删掉它。请把数据目录当作敏感目录对待。
+下载任务会写入引擎数据目录的 `jobs/<gid>.json`，记录 URL、保存位置、请求头（headers）和代理参数，供重试使用。`Authorization`、`Cookie`、带签名的 URL 和代理凭据都可能留在本机。目录里还有 `aria2.session` 和 `rpc-state.json`，后者保存仅在本机回环地址监听的 RPC 服务的 PID 和密钥。
 
-aria2c 的 RPC 只监听 `127.0.0.1`，并且要求带上 `rpc-state.json` 里的密钥，不带密钥的请求会被拒绝。插件不会往别处发数据，只访问你下载的 URL，以及安装时用来取 aria2 发布的 GitHub API。
+- 桌面端和默认的 `agydl` 启动脚本使用 `%USERPROFILE%\.gemini\antigravity\plugin_data\download-monitor`。CLI 宿主默认目录 `%USERPROFILE%\.gemini\antigravity-cli\plugin_data\download-monitor` 也会共用桌面端引擎。
+- 独立运行时按 `--data-dir`、`AGYDL_DATA_DIR`、`PLUGIN_DATA` 的设置选目录，最后回退到插件目录里的 `data/`。上面的环境变量表也列出了覆盖路径的选项。
+- 只清已完成记录时，用面板里的清理功能。要清空保留的任务和队列，先关闭 Antigravity、退出 `agydl`，再用 `rpc-state.json` 的 PID 确认并停止对应的 aria2c 进程，然后删除引擎数据目录及单独的 CLI 状态目录。下载文件保存在指定的输出目录，可按需另行删除。
 
 ## 测试
 

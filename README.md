@@ -1,5 +1,8 @@
 # download-monitor
 
+[![CI](https://github.com/Selenyc/antigravity-download-monitor/actions/workflows/ci.yml/badge.svg)](https://github.com/Selenyc/antigravity-download-monitor/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Selenyc/antigravity-download-monitor)](https://github.com/Selenyc/antigravity-download-monitor/releases)
+
 [English](README.md) | [简体中文](README.zh-CN.md)
 
 An Antigravity plugin that keeps one local download queue in view: an MCP App panel in the sidebar and an `agydl` command line tool, both driving the same aria2c instance over its JSON-RPC interface.
@@ -14,31 +17,43 @@ The panel is one HTML file, `dist/app.html`, built from `ui/` and served as the 
 
 ## Requirements
 
-- Windows. The install script and `agydl.cmd` are Windows-only; the manager picks `aria2c.exe` or `aria2c` according to `process.platform`.
-- Node.js 22 or newer.
+- Windows x64, PowerShell 7 and Node.js 22 or newer.
 - Antigravity with the `agy` CLI on `PATH`.
-- aria2c. `scripts/install.ps1` downloads the official Windows x64 portable build when it does not find one.
+- Install aria2 separately. The plugin ZIP does not include the aria2 executable. Run `winget install --id aria2.aria2 -e` and open a new terminal, or install an official build and set the user variable `ARIA2C_PATH` to the full path to `aria2c.exe`. Restart Antigravity after changing the user environment.
 
-## Install
+## Install from Releases (recommended)
 
-Clone this repository (or download an archive of it), then run the install script from the clone:
+1. From [Releases](https://github.com/Selenyc/antigravity-download-monitor/releases), download `antigravity-download-monitor-v<version>-windows-x64-plugin.zip` and `SHA256SUMS.txt` from the same release.
+2. In PowerShell, replace the example filename below with the downloaded one. The archive already contains the built panel and production dependencies.
 
 ```powershell
-git clone https://github.com/ysc2067/antigravity-download-monitor.git
-cd antigravity-download-monitor
-pwsh -File scripts/install.ps1
+$zip = 'antigravity-download-monitor-v1.0.0-windows-x64-plugin.zip'
+$hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+if ("$hash  $zip" -cne (Get-Content -Raw -LiteralPath SHA256SUMS.txt).TrimEnd()) {
+    throw 'Release checksum mismatch.'
+}
+Expand-Archive -LiteralPath $zip -DestinationPath .\download-monitor-release
+pwsh -NoProfile -File .\download-monitor-release\scripts\install.ps1
 ```
 
-The script runs `npm ci`, fetches aria2c if needed, builds `dist/app.html`, validates the plugin with `agy plugin validate --strict`, copies it to `%USERPROFILE%\.gemini\config\plugins\download-monitor`, installs production dependencies there, enables the plugin, and puts `agydl.cmd` in `%USERPROFILE%\.local\bin` (adding that folder to the user `PATH` when it is missing).
+The script validates the files with `agy plugin validate --strict`, installs to `%USERPROFILE%\.gemini\config\plugins\download-monitor`, enables the plugin and adds the `agydl.cmd` launcher at `%USERPROFILE%\.local\bin` to the user `PATH`. Restart Antigravity and open a new terminal after installation.
 
-To run from a clone without installing:
+### Install from source
 
 ```powershell
+git clone https://github.com/Selenyc/antigravity-download-monitor.git
+cd antigravity-download-monitor
 npm ci
 npm run build
+pwsh -NoProfile -File scripts/install.ps1
 ```
 
-`dist/` is not committed. Build it before starting the MCP server, because `src/server.mjs` reads `dist/app.html` at request time.
+For local development, `npm ci` and `npm run build` prepare the MCP server without installing the plugin.
+
+### Upgrade or uninstall
+
+- To upgrade, close Antigravity, extract the new ZIP into a fresh folder and run its installer. The installer replaces the plugin files and preserves its local `data/` fallback. The host's data directory is separate.
+- To uninstall, disable the plugin in Antigravity or run `agy plugin disable download-monitor`. Close Antigravity and remove `%USERPROFILE%\.gemini\config\plugins\download-monitor` and `%USERPROFILE%\.local\bin\agydl.cmd.` If you also want to remove stored jobs and session data, follow the cleanup steps below before deleting a plugin directory that contains fallback `data/`.
 
 ## CLI
 
@@ -98,9 +113,11 @@ Retrying works on failed and cancelled tasks only. The original URL, directory, 
 
 Everything runs with your user account. The download tools accept any target path, so a model that can call `start_download` or `app_add_download` can write files anywhere you can write. Read the path before approving a download you did not ask for.
 
-Custom request headers are stored on disk. `data/jobs/<gid>.json` is written with mode 0600 and keeps the URL, directory, filename, headers and proxy so that a failed task can be retried. A header carrying `Authorization` or `Cookie` therefore leaves a credential in that file until the job record is removed, which happens when the download result is removed. Treat the data directory as sensitive.
+Download jobs are recorded locally in `jobs/<gid>.json` under the engine data directory. The file contains the URL, output location, headers and proxy parameters so the job can be retried. `Authorization` and `Cookie` headers, signed URLs, and proxy credentials can remain on disk. The directory also holds `aria2.session` and `rpc-state.json`. The latter contains the PID and secret for the loopback-only RPC server.
 
-The aria2c RPC endpoint listens on `127.0.0.1` only and requires the secret from `rpc-state.json`; requests without it are rejected. The plugin sends nothing anywhere except the URLs you download and, during installation, the GitHub API for the aria2 release.
+- The desktop and the standard `agydl` launcher use `%USERPROFILE%\.gemini\antigravity\plugin_data\download-monitor.` The default CLI host path, `%USERPROFILE%\.gemini\antigravity-cli\plugin_data\download-monitor`, shares the desktop engine.
+- Standalone runs use the configured `--data-dir`, `AGYDL_DATA_DIR` or `PLUGIN_DATA`, or fall back to `data/` under the plugin root. See the environment variables above for overrides.
+- To remove completed records, use the panel's clear action. To wipe all retained records and the saved queue, close Antigravity, stop `agydl` and the corresponding aria2c process, then remove the engine data directory and any separate CLI state directory. Use the PID in `rpc-state.json` to identify the process. Downloaded files live in the selected output directory and can be removed separately.
 
 ## Tests
 

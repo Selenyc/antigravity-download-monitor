@@ -1,0 +1,122 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check stable SemVer tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ($env:TAG -cnotmatch '\Av(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\z') {
+            throw 'Expected a stable release tag in the form vX.Y.Z'
+          }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check that the tag commit belongs to main
+        run: git merge-base --is-ancestor HEAD refs/remotes/origin/main
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - run: npm ci
+      - run: npm run build
+      - name: Prepare aria2 for end-to-end tests
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'aria2-1.37.0-win-64bit-build1.zip'
+          $destination = Join-Path $env:RUNNER_TEMP 'download-monitor-test-aria2'
+          $url = 'https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0-win-64bit-build1.zip'
+          Invoke-WebRequest -Uri $url -OutFile $zip -TimeoutSec 60
+          $expected = '67d015301eef0b612191212d564c5bb0a14b5b9c4796b76454276a4d28d9b288'
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash -ne $expected) {
+            throw 'aria2 test binary archive checksum mismatch'
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $destination
+          $aria = Get-Item -LiteralPath (Join-Path $destination 'aria2-1.37.0-win-64bit-build1/aria2c.exe')
+          "ARIA2C_PATH=$($aria.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - run: npm test
+      - name: Stage production dependencies and pack the release
+        env:
+          TAG: ${{ github.ref_name }}
+        run: node scripts/pack-release.mjs --tag "$env:TAG" --out-dir dist-release
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-assets
+          path: |
+            dist-release/antigravity-download-monitor-*-windows-x64-plugin.zip
+            dist-release/SHA256SUMS.txt
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-assets
+          path: dist-release
+      - name: Verify assets and create or update the draft
+        shell: bash
+        working-directory: dist-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          shopt -s nullglob dotglob
+          files=( * )
+          zip="antigravity-download-monitor-$TAG-windows-x64-plugin.zip"
+          if (( ${#files[@]} != 2 )) || [[ ! -f "$zip" || ! -f SHA256SUMS.txt ]]; then
+            echo "::error::Expected the release ZIP and SHA256SUMS.txt"
+            exit 1
+          fi
+          digest=$(sha256sum --binary -- "$zip" | cut -d ' ' -f 1)
+          if ! printf '%s  %s\n' "$digest" "$zip" | cmp - SHA256SUMS.txt; then
+            echo "::error::Release asset checksum mismatch"
+            exit 1
+          fi
+
+          state=$(gh api --paginate --slurp "repos/$GH_REPO/releases?per_page=100" |
+            jq -r --arg tag "$TAG" '
+              [.[][] | select(.tag_name == $tag)] |
+              if any(.[]; .draft == false) then "published"
+              elif length == 1 then "draft"
+              elif length == 0 then "missing"
+              else error("Multiple drafts match the release tag") end
+            ')
+          case "$state" in
+            published)
+              echo "::error::Release $TAG is already published"
+              exit 1
+              ;;
+            draft)
+              gh release upload "$TAG" "$zip" SHA256SUMS.txt --clobber
+              ;;
+            missing)
+              gh release create "$TAG" --draft --verify-tag --title "$TAG" --generate-notes "$zip" SHA256SUMS.txt
+              ;;
+            *)
+              echo "::error::Could not determine the state of release $TAG"
+              exit 1
+              ;;
+          esac
