@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "download-monitor",
   "displayName": "下载监控",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "在 Antigravity 侧边栏统一查看 aria2c 下载队列、速度和保存路径，支持暂停、取消和失败重试。",
   "logo": "assets/logo.svg",
   "suggestedPrompts": ["打开下载监控", "帮我下载这个链接并显示进度", "查看刚完成的下载和文件路径"]

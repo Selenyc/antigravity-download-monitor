@@ -16,7 +16,7 @@
       </div>
       <dl class="stats">
         <div><dt>总速度</dt><dd id="speed">—</dd></div>
-        <div><dt>活跃 / 排队</dt><dd id="counts">—</dd></div>
+        <div><dt>下载中 / 排队中 / 已暂停</dt><dd id="counts">—</dd></div>
       </dl>
     </header>
 
@@ -33,18 +33,30 @@
     <p id="feedback" class="feedback" role="status" hidden></p>
 
     <section aria-labelledby="active-heading">
-      <div class="section-heading"><h2 id="active-heading">进行中 / 排队</h2></div>
+      <div class="section-heading"><h2 id="active-heading">下载中</h2></div>
       <div id="active-list" class="task-list"></div>
-      <p id="active-empty" class="empty">暂无进行中或排队任务</p>
+      <p id="active-empty" class="empty">暂无下载中的任务</p>
+    </section>
+
+    <section aria-labelledby="waiting-heading">
+      <div class="section-heading"><h2 id="waiting-heading">排队中</h2></div>
+      <div id="waiting-list" class="task-list"></div>
+      <p id="waiting-empty" class="empty">暂无排队中的任务</p>
+    </section>
+
+    <section aria-labelledby="paused-heading">
+      <div class="section-heading"><h2 id="paused-heading">已暂停</h2></div>
+      <div id="paused-list" class="task-list"></div>
+      <p id="paused-empty" class="empty">暂无已暂停的任务</p>
     </section>
 
     <section aria-labelledby="stopped-heading">
       <div class="section-heading">
-        <h2 id="stopped-heading">已停止</h2>
+        <h2 id="stopped-heading">已结束</h2>
         <button id="clear" type="button" disabled>清空已完成</button>
       </div>
       <div id="stopped-list" class="task-list"></div>
-      <p id="stopped-empty" class="empty">暂无已完成、失败或已取消任务</p>
+      <p id="stopped-empty" class="empty">暂无已完成、失败或已取消的任务</p>
     </section>
   </main>
   <script>/* INLINE_JS */</script>

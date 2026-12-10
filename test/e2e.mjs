@@ -17,6 +17,8 @@ const exec = promisify(execFile);
 const ownDefaultDir = !process.env.AGYDL_DEFAULT_DIR;
 const defaultRoot = process.env.AGYDL_DEFAULT_DIR || await mkdtemp(path.join(tmpdir(), 'agydl-default-'));
 process.env.AGYDL_DEFAULT_DIR = defaultRoot;
+// The fixture server listens on loopback, which the plugin refuses by default.
+process.env.AGYDL_ALLOW_PRIVATE_NET = '1';
 const root = process.env.AGYDL_INSTALLED_ROOT || fileURLToPath(new URL('../', import.meta.url));
 const { Aria2Manager, DEFAULT_DIR } = await import(pathToFileURL(path.join(root, 'src/aria2-manager.mjs')).href);
 const uri = 'ui://download-monitor/app.html';
@@ -48,24 +50,25 @@ test('Windows aria2c、agydl 与 stdio MCP', { timeout: 50000 }, async t => {
   const ranges = [];
   let fail = true;
   const web = createServer((req, res) => {
-    if (req.url === '/retry.bin' && fail || req.url === '/missing.bin') {
+    const pathname = req.url.split('?')[0];
+    if (pathname === '/retry.bin' && fail || pathname === '/missing.bin') {
       res.writeHead(404).end();
       return;
     }
-    if (req.url === '/header.bin' && req.headers['x-download-test'] !== 'passed') {
+    if (pathname === '/header.bin' && req.headers['x-download-test'] !== 'passed') {
       res.writeHead(403).end();
       return;
     }
     const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? '');
     const start = Number(range?.[1] ?? 0);
     const end = range?.[2] ? Number(range[2]) : bytes.length - 1;
-    if (req.url === '/slow.bin') ranges.push(start);
+    if (pathname === '/slow.bin') ranges.push(start);
     res.writeHead(range ? 206 : 200, {
       'Content-Length': end - start + 1,
       'Accept-Ranges': 'bytes',
       ...(range && { 'Content-Range': `bytes ${start}-${end}/${bytes.length}` }),
     });
-    if (req.url !== '/slow.bin' && req.url !== '/cancel.bin') {
+    if (pathname !== '/slow.bin' && pathname !== '/cancel.bin') {
       res.end(bytes.subarray(start, end + 1));
       return;
     }
@@ -89,7 +92,7 @@ test('Windows aria2c、agydl 与 stdio MCP', { timeout: 50000 }, async t => {
     env: { ...process.env, AGYDL_DATA_DIR: data, AGYDL_DEFAULT_DIR: DEFAULT_DIR, NO_PROXY: '127.0.0.1' },
     timeout: 22000, windowsHide: true,
   });
-  const mcp = new Client({ name: 'download-monitor-e2e', version: '1.0.0' }, { capabilities: { extensions: {
+  const mcp = new Client({ name: 'download-monitor-e2e', version: '1.0.1' }, { capabilities: { extensions: {
     'io.modelcontextprotocol/ui': { mimeTypes: [mimeType] },
     'com.google.antigravity/ui': { entrypoints: ['aux_pane', 'global', 'file'] },
   } } });
@@ -200,6 +203,30 @@ test('Windows aria2c、agydl 与 stdio MCP', { timeout: 50000 }, async t => {
       assert.deepEqual(await readFile(path.join(output, 'header-check.bin')), bytes);
       t.diagnostic(`MCP ${tools.length} 个工具，资源 ${resource.mimeType}，${Buffer.byteLength(resource.text)} 字节，无外链脚本或样式`);
     });
+
+    await t.test('带凭据的任务不落盘，失败后也不能自动重试', async () => {
+      const call = async (name, args = {}) => {
+        const result = await mcp.callTool({ name, arguments: args });
+        assert.ok(!result.isError, result.content?.[0]?.text);
+        return result.structuredContent;
+      };
+      const started = await call('start_download', {
+        url: `http://127.0.0.1:${httpPort}/missing.bin?token=secret-value`,
+        output_path: output, headers: ['Authorization: Bearer secret-value'],
+      });
+      await until(async () => (await engine.tellStatus(started.gid)).status === 'error');
+      const raw = await readFile(path.join(data, 'jobs', `${started.gid}.json`), 'utf8');
+      assert.doesNotMatch(raw, /secret-value|Bearer/);
+      const job = JSON.parse(raw);
+      assert.equal(job.headers, undefined);
+      assert.equal(job.proxy, undefined);
+      assert.equal(job.credentials, true);
+      assert.match(job.url, /token=REDACTED/);
+      const refused = await mcp.callTool({ name: 'app_retry', arguments: { gid: started.gid } });
+      assert.ok(refused.isError, '带凭据的任务不应该自动重试');
+      assert.match(refused.content[0].text, /凭据/);
+      t.diagnostic('带请求头和签名参数的任务记录已脱敏，重试被拒绝');
+    });
   } finally {
     await mcp.close();
     const state = await readFile(path.join(data, 'rpc-state.json'), 'utf8').then(JSON.parse).catch(() => undefined);
@@ -226,5 +253,34 @@ test('Windows aria2c、agydl 与 stdio MCP', { timeout: 50000 }, async t => {
       assert.match(path.relative(tmpdir(), DEFAULT_DIR), /^agydl-default-[\w-]+$/);
       await rm(DEFAULT_DIR, { force: true, recursive: true, maxRetries: 3 });
     }
+  }
+});
+
+test('只读工具在 aria2c 未运行时返回离线状态，不创建目录也不启动引擎', { timeout: 30000 }, async t => {
+  const holder = await mkdtemp(path.join(tmpdir(), 'agydl-readonly-'));
+  const fresh = path.join(holder, 'engine');
+  const client = new Client({ name: 'download-monitor-readonly', version: '1.0.1' }, { capabilities: {} });
+  try {
+    await client.connect(new StdioClientTransport({
+      command: process.execPath, args: [path.join(root, 'src/server.mjs'), `--data-dir=${fresh}`],
+      env: { ...process.env, AGYDL_DATA_DIR: fresh, AGYDL_DEFAULT_DIR: DEFAULT_DIR }, stderr: 'inherit',
+    }));
+    for (const name of ['list_downloads', 'open_download_monitor', 'app_poll_status']) {
+      const result = await client.callTool({ name, arguments: {} });
+      assert.ok(!result.isError, result.content?.[0]?.text);
+      const view = result.structuredContent;
+      assert.equal(view.engine.running, false, name);
+      assert.equal(view.engine.port, 0, name);
+      assert.deepEqual(view.active, [], name);
+      assert.deepEqual(view.waiting, [], name);
+      assert.deepEqual(view.paused, [], name);
+      assert.deepEqual(view.stopped, [], name);
+    }
+    await assert.rejects(stat(fresh), error => error.code === 'ENOENT');
+    t.diagnostic('只读工具返回离线状态，没有创建数据目录，也没有启动 aria2c');
+  } finally {
+    await client.close();
+    assert.match(path.relative(tmpdir(), holder), /^agydl-readonly-[\w-]+$/);
+    await rm(holder, { force: true, recursive: true, maxRetries: 3 });
   }
 });

@@ -27,7 +27,7 @@ The panel is one HTML file, `dist/app.html`, built from `ui/` and served as the 
 2. In PowerShell, replace the example filename below with the downloaded one. The archive already contains the built panel and production dependencies.
 
 ```powershell
-$zip = 'antigravity-download-monitor-v1.0.0-windows-x64-plugin.zip'
+$zip = 'antigravity-download-monitor-v1.0.1-windows-x64-plugin.zip'
 $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
 if ("$hash  $zip" -cne (Get-Content -Raw -LiteralPath SHA256SUMS.txt).TrimEnd()) {
     throw 'Release checksum mismatch.'
@@ -36,7 +36,7 @@ Expand-Archive -LiteralPath $zip -DestinationPath .\download-monitor-release
 pwsh -NoProfile -File .\download-monitor-release\scripts\install.ps1
 ```
 
-The script validates the files with `agy plugin validate --strict`, installs to `%USERPROFILE%\.gemini\config\plugins\download-monitor`, enables the plugin and adds the `agydl.cmd` launcher at `%USERPROFILE%\.local\bin` to the user `PATH`. Restart Antigravity and open a new terminal after installation.
+The script validates the files with `agy plugin validate --strict`, installs to `%USERPROFILE%\.gemini\config\plugins\download-monitor`, enables the plugin and adds the `agydl.cmd` launcher at `%USERPROFILE%\.local\bin` to the user `PATH`. Restart Antigravity and open a new terminal after installation. An `agydl.cmd` that this plugin wrote earlier is replaced on upgrade; a launcher from anywhere else still stops the install. If a step fails, the previous plugin directory, launcher and user `PATH` are restored.
 
 ### Install from source
 
@@ -73,7 +73,9 @@ A download waits for completion unless you pass `--no-wait`, which queues it and
 
 With `--json`, JSON goes to stdout and progress lines go to stderr, so `agydl status --json | ConvertFrom-Json` works while a download is still running. The exit code is 1 when the download ends in error or is removed. Cancelling keeps the part already downloaded, and resuming continues from it when the server supports ranges.
 
-The panel lists the 100 most recent stopped tasks; the counters in the header come from the engine and cover everything. aria2c saves active downloads periodically, and stopped records disappear when the aria2c process exits.
+The panel groups tasks into four sections: downloading, queued, paused and finished. Paused tasks are kept out of the running sections. The finished section lists the 100 most recent records; the counters in the header come from the engine and cover everything. aria2c saves active downloads periodically, and stopped records disappear when the aria2c process exits.
+
+The CLI writes only inside `AGYDL_DEFAULT_DIR` by default and refuses loopback and private-network URLs by default, the same way the MCP tools do. `agydl status` still starts aria2c when it is not running, because you asked for the queue explicitly; use the MCP read-only tools if you want a query that never starts anything.
 
 ## MCP tools
 
@@ -81,11 +83,11 @@ The server registers 11 tools. The seven with an `app_` prefix are called by the
 
 | Tool | Purpose |
 | --- | --- |
-| `open_download_monitor` | Opens the panel in the sidebar or as a full page and returns the current queue. |
+| `open_download_monitor` | Opens the panel in the sidebar or as a full page and returns the current queue. Read-only: it never starts aria2c. |
 | `start_download` | Queues a URL. Takes `output_path`, `filename`, `headers`, `proxy` and `wait`. Called without a URL it only opens the panel. |
-| `list_downloads` | Returns active, waiting and stopped tasks with the global speed. |
+| `list_downloads` | Returns downloading, queued, paused and finished tasks with the global speed. Read-only: it never starts aria2c. |
 | `control_download` | Pause, resume, cancel or retry one task by GID. |
-| `app_poll_status` | Panel polling. |
+| `app_poll_status` | Panel polling. Read-only: it never starts aria2c. |
 | `app_add_download` | The panel's URL box: URL plus an optional directory. |
 | `app_pause` | Pauses the task on a card. |
 | `app_resume` | Resumes a paused task. |
@@ -93,13 +95,17 @@ The server registers 11 tools. The seven with an `app_` prefix are called by the
 | `app_retry` | Queues a failed or cancelled task again. |
 | `app_clear_stopped` | Clears completed records and keeps failed ones and the files on disk. |
 
-Retrying works on failed and cancelled tasks only. The original URL, directory, filename, headers and proxy come from the job record.
+Retrying works on failed and cancelled tasks only, and only for jobs that carried no credentials. A job that used `headers`, a `proxy` or a signed URL cannot be retried automatically: the credentials were not saved, so submit the download again.
+
+The three read-only tools report an offline engine with empty lists when aria2c is not running. They do not create directories, take the start lock or launch a process. Starting a download, pausing, resuming, cancelling, retrying and clearing records still start aria2c when it is not running.
 
 ## Environment variables
 
 | Variable | Purpose |
 | --- | --- |
-| `AGYDL_DEFAULT_DIR` | Where downloads go when no `-o` or `output_path` is given. Default: `Downloads` in your home directory. |
+| `AGYDL_DEFAULT_DIR` | Where downloads go when no `-o` or `output_path` is given. Default: `Downloads` in your home directory. This directory is also the only place downloads may be written to by default. |
+| `AGYDL_ALLOW_ANY_DIR` | Set to `1` to allow output paths outside `AGYDL_DEFAULT_DIR`. Off by default. |
+| `AGYDL_ALLOW_PRIVATE_NET` | Set to `1` to allow loopback and private-network URLs. Off by default. |
 | `ARIA2C_PATH` | Path to the aria2c binary. Checked before the plugin's `bin/`, `~/.local/bin/` and `PATH`. |
 | `AGYDL_DATA_DIR` | Directory for engine state, the aria2 session and job records. Falls back to `PLUGIN_DATA`, then to `data/` inside the plugin. |
 | `PLUGIN_DATA` | Data directory supplied by the host. Same role as `AGYDL_DATA_DIR`, lower priority. |
@@ -111,9 +117,17 @@ Retrying works on failed and cancelled tasks only. The original URL, directory, 
 
 ## Security and privacy
 
-Everything runs with your user account. The download tools accept any target path, so a model that can call `start_download` or `app_add_download` can write files anywhere you can write. Read the path before approving a download you did not ask for.
+Everything runs with your user account. The defaults below limit what a model that can call the download tools is able to reach.
 
-Download jobs are recorded locally in `jobs/<gid>.json` under the engine data directory. The file contains the URL, output location, headers and proxy parameters so the job can be retried. `Authorization` and `Cookie` headers, signed URLs, and proxy credentials can remain on disk. The directory also holds `aria2.session` and `rpc-state.json`. The latter contains the PID and secret for the loopback-only RPC server.
+**Where files are written.** `start_download`, `app_add_download` and `agydl -o` only accept a target inside `AGYDL_DEFAULT_DIR` or one of its subdirectories. Absolute paths elsewhere, `..` traversal, and paths that leave the root through a symlink or a directory junction are refused before any directory is created. Set `AGYDL_ALLOW_ANY_DIR=1` to turn the restriction off.
+
+**Which hosts are contacted.** By default the plugin refuses URLs whose host is `localhost`, a loopback or link-local address, or an address in `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `100.64.0.0/10` or the matching IPv6 ranges, and it also resolves host names and refuses the ones that point at such an address. Set `AGYDL_ALLOW_PRIVATE_NET=1` to allow them.
+
+The loopback restriction on aria2c itself applies to its JSON-RPC listener only: `--rpc-listen-all=false` keeps the control port on `127.0.0.1`. It does not restrict download traffic. A magnet link or a torrent makes aria2c open BitTorrent peer and DHT connections to the public internet, exactly as it would without this plugin.
+
+**What is written to disk.** Download jobs are recorded in `jobs/<gid>.json` under the engine data directory. The record keeps the output location, the file name, the split count and a display URL. Request headers and the proxy are never written, and sensitive query parameters (`token`, `sig`, `signature`, `X-Amz-Signature`, `key`, `auth`, `secret` and similar) plus any URL user info are replaced with `REDACTED`. Because the credentials are gone, such a job is not retried automatically after a failure.
+
+The data directory also holds `aria2.session`, written by aria2c itself, and `rpc-state.json` with the PID and secret of the loopback-only RPC server. aria2c saves unfinished download URLs in its session file, so a signed URL can still be there while the download is unfinished. Treat the data directory as sensitive and remove it when you want the queue gone.
 
 - The desktop and the standard `agydl` launcher use `%USERPROFILE%\.gemini\antigravity\plugin_data\download-monitor.` The default CLI host path, `%USERPROFILE%\.gemini\antigravity-cli\plugin_data\download-monitor`, shares the desktop engine.
 - Standalone runs use the configured `--data-dir`, `AGYDL_DATA_DIR` or `PLUGIN_DATA`, or fall back to `data/` under the plugin root. See the environment variables above for overrides.
@@ -131,6 +145,6 @@ The e2e test needs aria2c on `PATH` or in `ARIA2C_PATH`. It creates its own temp
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE). The bundled and shipped third-party components are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), which is also included in the release ZIP.
 
 Built on [aria2](https://github.com/aria2/aria2), the [MCP SDK](https://github.com/modelcontextprotocol/typescript-sdk), [MCP Apps](https://github.com/modelcontextprotocol/ext-apps) and [proper-lockfile](https://github.com/moxystudio/node-proper-lockfile).

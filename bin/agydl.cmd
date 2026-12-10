@@ -1,4 +1,5 @@
 @echo off
+rem download-monitor-plugin-shim
 setlocal
 if not defined AGYDL_DATA_DIR set "AGYDL_DATA_DIR=%USERPROFILE%\.gemini\antigravity\plugin_data\download-monitor"
 set "SCRIPT=%~dp0agydl.mjs"

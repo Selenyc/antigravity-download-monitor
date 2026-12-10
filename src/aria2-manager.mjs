@@ -1,8 +1,9 @@
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { lookup } from 'node:dns/promises';
+import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { request } from 'node:http';
-import { createServer } from 'node:net';
+import { createServer, isIP } from 'node:net';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -28,6 +29,165 @@ export function defaultDir() {
 
 // Snapshot taken when the module loads; kept for callers that only need the startup value.
 export const DEFAULT_DIR = defaultDir();
+
+const TRUTHY = new Set(['1', 'true', 'yes', 'on']);
+
+// Flags are read on every call so a wrapper script can still set them late.
+export function envFlag(name) {
+  return TRUTHY.has(String(process.env[name] ?? '').trim().toLowerCase());
+}
+
+function insideRoot(root, target) {
+  const relative = path.relative(root, target);
+  return relative === '' || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`));
+}
+
+// Resolve symlinks and junctions of the nearest existing ancestor, keeping the rest of the path.
+async function realpathish(target) {
+  const pending = [];
+  let current = path.resolve(target);
+  for (;;) {
+    const real = await realpath(current).catch(() => null);
+    if (real) return pending.length ? path.join(real, ...pending.reverse()) : real;
+    const parent = path.dirname(current);
+    if (parent === current) return path.resolve(target);
+    pending.push(path.basename(current));
+    current = parent;
+  }
+}
+
+// Downloads stay inside the default download root unless the caller explicitly opts out.
+export function assertInsideDownloadRoot(target) {
+  const resolved = path.resolve(target);
+  if (envFlag('AGYDL_ALLOW_ANY_DIR')) return resolved;
+  const root = path.resolve(defaultDir());
+  if (insideRoot(root, resolved)) return resolved;
+  throw new Error(`保存路径超出默认下载目录：${resolved}。请改用 ${root} 及其子目录，或设置 AGYDL_ALLOW_ANY_DIR=1 允许任意目录。`);
+}
+
+export async function resolveDownloadDir(target) {
+  const resolved = assertInsideDownloadRoot(target);
+  if (envFlag('AGYDL_ALLOW_ANY_DIR')) return resolved;
+  const root = await realpathish(defaultDir());
+  const real = await realpathish(resolved);
+  if (insideRoot(root, real)) return resolved;
+  throw new Error(`保存路径通过符号链接或目录联接跳出了默认下载目录：${resolved}。请改用真实路径，或设置 AGYDL_ALLOW_ANY_DIR=1 允许任意目录。`);
+}
+
+function ipv4Parts(host) {
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!match) return undefined;
+  const parts = match.slice(1).map(Number);
+  return parts.every(part => part <= 255) ? parts : undefined;
+}
+
+function blockedIPv4(parts) {
+  const [a, b] = parts;
+  return a === 0 || a === 127 || a === 10 ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 169 && b === 254) ||
+    (a === 100 && b >= 64 && b <= 127);
+}
+
+function expandIPv6(value) {
+  const halves = value.split('%')[0].toLowerCase().split('::');
+  if (halves.length > 2) return undefined;
+  const head = halves[0] === '' ? [] : halves[0].split(':');
+  const tail = halves.length === 1 ? undefined : halves[1] === '' ? [] : halves[1].split(':');
+  const last = (tail ?? head).at(-1);
+  if (last?.includes('.')) {
+    const quad = ipv4Parts(last);
+    if (!quad) return undefined;
+    (tail ?? head).splice(-1, 1,
+      ((quad[0] << 8) | quad[1]).toString(16), ((quad[2] << 8) | quad[3]).toString(16));
+  }
+  const gap = tail === undefined ? 0 : 8 - head.length - tail.length;
+  if (gap < 0) return undefined;
+  const groups = tail === undefined ? head : [...head, ...Array(gap).fill('0'), ...tail];
+  if (groups.length !== 8 || groups.some(group => !/^[0-9a-f]{1,4}$/.test(group))) return undefined;
+  return groups.map(group => parseInt(group, 16));
+}
+
+function blockedIPv6(groups) {
+  const leadingZero = groups.slice(0, 5).every(group => group === 0);
+  if (leadingZero && groups[5] === 0 && groups[6] === 0 && groups[7] <= 1) return true; // :: and ::1
+  // IPv4-mapped (::ffff:a.b.c.d) and IPv4-compatible (::a.b.c.d) addresses.
+  if (leadingZero && (groups[5] === 0 || groups[5] === 0xffff)) {
+    return blockedIPv4([groups[6] >> 8, groups[6] & 0xff, groups[7] >> 8, groups[7] & 0xff]);
+  }
+  if ((groups[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 unique local
+  if ((groups[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 link local
+  return false;
+}
+
+// Loopback, link-local and the usual private ranges never leave the machine.
+export function blockedHost(hostname) {
+  const host = String(hostname ?? '').replace(/^\[|\]$/g, '').toLowerCase();
+  if (!host) return false;
+  if (host === 'localhost' || host.endsWith('.localhost')) return true;
+  const quad = ipv4Parts(host);
+  if (quad) return blockedIPv4(quad);
+  if (isIP(host) !== 6) return false;
+  const groups = expandIPv6(host);
+  return groups ? blockedIPv6(groups) : false;
+}
+
+export async function assertNetworkAllowed(value) {
+  if (envFlag('AGYDL_ALLOW_PRIVATE_NET')) return;
+  const url = new URL(value);
+  if (url.protocol === 'magnet:' || !url.hostname) return;
+  const host = url.hostname.replace(/^\[|\]$/g, '');
+  if (blockedHost(host)) {
+    throw new Error(`默认拒绝下载本机与内网地址：${host}。确实需要时请设置 AGYDL_ALLOW_PRIVATE_NET=1。`);
+  }
+  const addresses = await lookup(host, { all: true, verbatim: true }).catch(() => []);
+  const hit = addresses.find(entry => blockedHost(entry.address));
+  if (hit) {
+    throw new Error(`默认拒绝下载解析到本机或内网地址的主机：${host} → ${hit.address}。确实需要时请设置 AGYDL_ALLOW_PRIVATE_NET=1。`);
+  }
+}
+
+const SENSITIVE_PARTS = new Set([
+  'token', 'secret', 'signature', 'sig', 'auth', 'authorization', 'password', 'passwd', 'pwd',
+  'credential', 'credentials', 'key', 'apikey', 'session', 'sessionid', 'otp', 'hmac',
+]);
+
+function sensitiveParam(name) {
+  return String(name)
+    .replace(/([a-z\d])([A-Z])/g, '$1 $2')
+    .toLowerCase()
+    .split(/[^a-z\d]+/)
+    .some(part => SENSITIVE_PARTS.has(part));
+}
+
+// Returns the URL safe to keep on disk, plus whether anything had to be hidden.
+export function redactUrl(value) {
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    return { url: value, redacted: false };
+  }
+  let redacted = false;
+  if (url.username || url.password) {
+    url.username = '';
+    url.password = '';
+    redacted = true;
+  }
+  for (const name of new Set(url.searchParams.keys())) {
+    if (!sensitiveParam(name)) continue;
+    url.searchParams.set(name, 'REDACTED');
+    redacted = true;
+  }
+  return { url: redacted ? url.href : value, redacted };
+}
+
+// What is written to jobs/<gid>.json: no headers, no proxy, and a redacted URL.
+export function jobRecord({ url, dir, out, headers, proxy, split }) {
+  const { url: displayUrl, redacted } = redactUrl(url);
+  return { url: displayUrl, dir, out, split, credentials: Boolean(headers?.length || proxy || redacted) };
+}
 
 export async function findAria2() {
   const search = [
@@ -266,19 +426,23 @@ export class Aria2Manager {
     }
   }
 
-  async queue(keys, allowReconnect = true) {
-    const state = await this.ensureAria2Running();
+  async #multicall(state, keys) {
     const token = `token:${state.secret}`;
     const calls = [
       ['getGlobalStat', []], ['tellActive', [keys]],
       ['tellWaiting', [0, 1000, keys]], ['tellStopped', [-1, 100, keys]],
     ].map(([method, params]) => ({ methodName: `aria2.${method}`, params: [token, ...params] }));
+    const results = await rpc(state, 'system.multicall', [calls]);
+    return results.map(result => {
+      if (!Array.isArray(result)) throw new RpcError(result.faultString || '读取下载队列失败。');
+      return result[0];
+    });
+  }
+
+  async queue(keys, allowReconnect = true) {
+    const state = await this.ensureAria2Running();
     try {
-      const results = await rpc(state, 'system.multicall', [calls]);
-      return results.map(result => {
-        if (!Array.isArray(result)) throw new RpcError(result.faultString || '读取下载队列失败。');
-        return result[0];
-      });
+      return await this.#multicall(state, keys);
     } catch (error) {
       if (error instanceof RpcError) throw error;
       this.connection = undefined;
@@ -287,9 +451,26 @@ export class Aria2Manager {
     }
   }
 
+  // Side-effect free: never creates a directory, never takes the lock and never launches aria2c.
+  async peek() {
+    return probe(this.connection ?? await readJson(this.stateFile).catch(() => undefined));
+  }
+
+  // Read-only queue read. Returns undefined when no engine is already answering.
+  async peekQueue(keys) {
+    const state = await this.peek();
+    if (!state) return undefined;
+    try {
+      return { state, queue: await this.#multicall(state, keys) };
+    } catch {
+      return undefined;
+    }
+  }
+
   async addUri(value, { dir = defaultDir(), out, headers, proxy, split } = {}) {
     const url = downloadUrl(value);
-    dir = path.resolve(dir);
+    await assertNetworkAllowed(url);
+    dir = await resolveDownloadDir(dir);
     if (out && (out === '.' || out === '..' || /[<>:"/\\|?*\x00-\x1f]|[. ]$/.test(out) ||
       /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(out))) {
       throw new Error('文件名无效：不能使用 < > : " / \\ | ? * 等保留字符，不能以点或空格结尾，也不能是 CON、PRN、NUL 这类保留名。');
@@ -319,7 +500,8 @@ export class Aria2Manager {
     await mkdir(this.jobsDir, { recursive: true });
     const gid = randomBytes(8).toString('hex');
     const jobFile = this.#jobFile(gid);
-    await writeJson(jobFile, { url, dir, out, headers, proxy, split });
+    // Credentials never reach the disk: headers and the proxy are dropped, the URL is redacted.
+    await writeJson(jobFile, jobRecord({ url, dir, out, headers, proxy, split }));
     try {
       return await this.#call('addUri', [[url], { ...options, gid }]);
     } catch (error) {
@@ -360,6 +542,14 @@ export class Aria2Manager {
       if (!['error', 'removed'].includes(task.status)) throw new Error('仅可重试失败或已取消的任务。');
       const job = await readJson(file);
       if (!job) throw new Error('找不到此任务的原始下载参数，请重新提交下载地址。');
+      if (job.headers || job.proxy || job.credentials) {
+        // Records written by v1.0.0 kept credentials in plain text: scrub them before refusing.
+        if (job.headers || job.proxy) {
+          const { url: displayUrl } = redactUrl(String(job.url ?? ''));
+          await writeJson(file, { url: displayUrl, dir: job.dir, out: job.out, split: job.split, credentials: true });
+        }
+        throw new Error('此任务带有请求头、代理或带签名的地址，出于安全考虑没有保存凭据，无法自动重试。请重新提交下载地址。');
+      }
       const newGid = await this.addUri(job.url, job);
       await this.removeDownloadResult(gid).catch(() => {});
       return newGid;

@@ -1,6 +1,6 @@
 import { App, applyDocumentTheme, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps';
 
-const app = new App({ name: '下载监控', version: '1.0.0' });
+const app = new App({ name: '下载监控', version: '1.0.1' });
 const byId = id => document.getElementById(id);
 const labels = { active: '下载中', waiting: '排队中', paused: '已暂停', complete: '已完成', error: '失败', removed: '已取消' };
 const actionLabels = { pause: '暂停', resume: '继续', cancel: '取消', retry: '重试' };
@@ -143,16 +143,22 @@ function render(next) {
   if (!next?.engine || !next.global) return;
   view = next;
   const { engine, global } = next;
+  const active = next.active ?? [];
+  const waiting = next.waiting ?? [];
+  const paused = next.paused ?? [];
+  const stopped = next.stopped ?? [];
   byId('engine-dot').className = engine.running ? 'online' : 'offline';
-  byId('engine').textContent = engine.running ? `aria2c ${engine.version} 在线` : 'aria2c 离线';
+  byId('engine').textContent = engine.running ? `aria2c ${engine.version} 在线` : 'aria2c 未运行，提交下载后会自动启动';
   byId('default-dir').textContent = engine.defaultDir;
   byId('directory').placeholder = engine.defaultDir;
   byId('speed').textContent = `${bytes(global.downloadSpeed)}/s`;
-  byId('counts').textContent = `${global.numActive} / ${global.numWaiting}`;
+  byId('counts').textContent = `${active.length} / ${waiting.length} / ${paused.length}`;
   byId('submit').disabled = !connected || busy.has('add');
-  byId('clear').disabled = !connected || busy.has('clear') || !next.stopped.some(task => task.status === 'complete');
-  list('active', [...next.active, ...next.waiting], false);
-  list('stopped', next.stopped, true);
+  byId('clear').disabled = !connected || busy.has('clear') || !stopped.some(task => task.status === 'complete');
+  list('active', active, false);
+  list('waiting', waiting, false);
+  list('paused', paused, false);
+  list('stopped', stopped, true);
 }
 
 function call(name, args) {

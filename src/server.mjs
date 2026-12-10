@@ -4,11 +4,11 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { Aria2Manager } from './aria2-manager.mjs';
-import { describeSnapshot, outputOptions, snapshot, STATUS_LABELS, waitForDownload } from './downloads.mjs';
+import { describeSnapshot, outputOptions, peekSnapshot, snapshot, STATUS_LABELS, waitForDownload } from './downloads.mjs';
 
 const { values } = parseArgs({ options: { 'data-dir': { type: 'string' } } });
 const engine = new Aria2Manager(values['data-dir']);
-const server = new McpServer({ name: 'download-monitor', version: '1.0.0' }, { capabilities: { tools: {}, resources: {} } });
+const server = new McpServer({ name: 'download-monitor', version: '1.0.1' }, { capabilities: { tools: {}, resources: {} } });
 const uri = 'ui://download-monitor/app.html';
 const mimeType = 'text/html;profile=mcp-app';
 const resourceMeta = { ui: { prefersBorder: false, permissions: { clipboardWrite: {} } } };
@@ -40,16 +40,19 @@ async function control(taskId, action) {
   return result({ ...await snapshot(engine), gid: updated }, `${controlLabels[action]} ${updated}`);
 }
 
-tool('open_download_monitor', '打开侧边栏或全页下载监控，查看 aria2c 下载队列。', {}, viewMeta(sidebar, fullPage),
-  async () => result(await snapshot(engine)), readOnly);
+// Read-only views never create directories and never start aria2c.
+const inspect = async () => result(await peekSnapshot(engine));
 
-tool('start_download', '使用 aria2c 下载 URL 并打开侧边栏。下载时提供 url，侧栏菜单可用空参数打开面板。默认入队即返回，wait 可等待下载结束。', {
+tool('open_download_monitor', '打开侧边栏或全页下载监控，查看 aria2c 下载队列。只读：不会启动 aria2c，未运行时返回离线状态。', {}, viewMeta(sidebar, fullPage),
+  inspect, readOnly);
+
+tool('start_download', '使用 aria2c 下载 URL 并打开侧边栏。下载时提供 url，侧栏菜单可用空参数打开面板。默认入队即返回，wait 可等待下载结束。默认只能写入默认下载目录及其子目录，默认拒绝本机与内网地址。', {
   url: text.optional(), output_path: text.optional(), filename: text.optional(),
   headers: z.array(text).optional(), proxy: text.optional(), wait: z.boolean().default(false),
 }, viewMeta(startSidebar), async ({ url, output_path, filename, headers, proxy, wait }, { signal }) => {
   if (!url) {
     if (output_path || filename || headers || proxy || wait) throw new Error('开始下载需要 URL。');
-    return result(await snapshot(engine));
+    return inspect();
   }
   const options = await outputOptions(output_path, filename);
   const taskId = await engine.addUri(url, { ...options, headers, proxy });
@@ -61,15 +64,15 @@ tool('start_download', '使用 aria2c 下载 URL 并打开侧边栏。下载时�
   };
 });
 
-tool('list_downloads', '查看活跃、排队、已完成或失败的下载与全局速度。', {}, undefined,
-  async () => result(await snapshot(engine)), readOnly);
+tool('list_downloads', '查看下载中、排队中、已暂停、已完成或失败的下载与全局速度。只读：不会启动 aria2c，未运行时返回离线状态。', {}, undefined,
+  inspect, readOnly);
 
 tool('control_download', '通过 GID 暂停、继续、取消或重试下载。', {
   gid, action: z.enum(['pause', 'resume', 'cancel', 'retry']),
 }, undefined, async ({ gid: taskId, action }) => control(taskId, action));
 
-tool('app_poll_status', '轮询下载监控数据。', {}, appMeta, async () => result(await snapshot(engine)), readOnly);
-tool('app_add_download', '从下载面板提交 URL。', { url: text, dir: text.optional() }, appMeta,
+tool('app_poll_status', '轮询下载监控数据。只读：不会启动 aria2c。', {}, appMeta, inspect, readOnly);
+tool('app_add_download', '从下载面板提交 URL。保存目录必须在默认下载目录内。', { url: text, dir: text.optional() }, appMeta,
   async ({ url, dir }) => {
     const taskId = await engine.addUri(url, { dir });
     return result({ ...await snapshot(engine), gid: taskId }, `已提交 ${taskId}`);

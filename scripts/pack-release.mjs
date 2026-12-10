@@ -120,6 +120,16 @@ function pack() {
     assert.equal(npm.status, 0, 'Could not stage production dependencies');
 
     const files = new Map([...runtimeFiles(staging)].map(([name, file]) => [name, readFileSync(file)]));
+    // The license notices travel with the ZIP and must still cover every shipped dependency.
+    const notices = files.get('THIRD_PARTY_NOTICES.md');
+    assert(notices?.length > 0, 'The release ZIP must include THIRD_PARTY_NOTICES.md');
+    const noticesText = notices.toString('utf8');
+    for (const name of Object.keys(lock.packages)) {
+      if (name === '' || lock.packages[name].dev) continue;
+      const dependency = name.split('node_modules/').filter(Boolean).at(-1);
+      assert(noticesText.includes('`' + dependency + '`'),
+        'THIRD_PARTY_NOTICES.md does not mention the dependency ' + dependency);
+    }
     writeFileSync(stagedZip, makeZip(files));
     const zip = readFileSync(stagedZip);
     verifyZip(zip, files);

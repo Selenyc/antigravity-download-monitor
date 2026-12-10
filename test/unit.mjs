@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { defaultDir, downloadUrl, findAria2, PLUGIN_ROOT } from '../src/aria2-manager.mjs';
-import { formatBytes, formatEta, outputOptions, taskInfo } from '../src/downloads.mjs';
+import {
+  Aria2Manager, assertNetworkAllowed, blockedHost, defaultDir, downloadUrl, findAria2, jobRecord,
+  PLUGIN_ROOT, redactUrl, resolveDownloadDir,
+} from '../src/aria2-manager.mjs';
+import { formatBytes, formatEta, offlineSnapshot, outputOptions, peekSnapshot, taskInfo } from '../src/downloads.mjs';
 
 const BINARY = process.platform === 'win32' ? 'aria2c.exe' : 'aria2c';
 
@@ -14,6 +17,23 @@ async function withTempDir(run) {
     return await run(dir);
   } finally {
     await rm(dir, { force: true, recursive: true, maxRetries: 3 });
+  }
+}
+
+// Environment flags are read on every call, so each test restores what it touched.
+async function withEnv(values, run) {
+  const saved = Object.fromEntries(Object.keys(values).map(name => [name, process.env[name]]));
+  try {
+    for (const [name, value] of Object.entries(values)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    return await run();
+  } finally {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
   }
 }
 
@@ -62,7 +82,7 @@ test('defaultDir 读取环境变量，缺省时落到用户下载目录', () => 
 });
 
 test('outputOptions 区分目录、文件和待创建的目录', async () => {
-  await withTempDir(async dir => {
+  await withTempDir(async dir => withEnv({ AGYDL_DEFAULT_DIR: dir, AGYDL_ALLOW_ANY_DIR: undefined }, async () => {
     const existing = path.join(dir, 'existing');
     await mkdir(existing);
     const file = path.join(dir, 'a.bin');
@@ -77,7 +97,7 @@ test('outputOptions 区分目录、文件和待创建的目录', async () => {
     assert.deepEqual(await outputOptions(path.join(dir, 'b.bin')), { dir: dir, out: 'b.bin' });
     assert.deepEqual(await outputOptions(path.join(dir, 'new-dir', 'nested')),
       { dir: path.join(dir, 'new-dir', 'nested') });
-  });
+  }));
 });
 
 test('outputOptions 不带文件名时默认目录取自环境变量', async () => {
@@ -89,6 +109,124 @@ test('outputOptions 不带文件名时默认目录取自环境变量', async () 
     if (saved === undefined) delete process.env.AGYDL_DEFAULT_DIR;
     else process.env.AGYDL_DEFAULT_DIR = saved;
   }
+});
+
+test('保存目录默认只能落在默认下载目录内', async () => {
+  await withTempDir(async root => withEnv({ AGYDL_DEFAULT_DIR: root, AGYDL_ALLOW_ANY_DIR: undefined }, async () => {
+    const nested = path.join(root, 'a', 'b');
+    assert.equal(await resolveDownloadDir(root), root);
+    assert.equal(await resolveDownloadDir(nested), nested);
+
+    // 路径穿越、绝对路径和别的盘符都要拒绝。
+    await assert.rejects(resolveDownloadDir(path.join(root, '..', 'escape')), /超出默认下载目录/);
+    await assert.rejects(resolveDownloadDir(path.join(root, 'a', '..', '..', '..', 'escape')), /超出默认下载目录/);
+    await assert.rejects(resolveDownloadDir(path.join(tmpdir(), 'somewhere-else')), /超出默认下载目录/);
+    await assert.rejects(outputOptions(path.join(tmpdir(), 'somewhere-else', 'x.bin')), /超出默认下载目录/);
+
+    // 没有在拒绝之前顺手把目录建出来。
+    await assert.rejects(stat(path.join(tmpdir(), 'somewhere-else')), error => error.code === 'ENOENT');
+  }));
+});
+
+test('AGYDL_ALLOW_ANY_DIR=1 才允许写到默认下载目录之外', async () => {
+  await withTempDir(async root => withEnv({ AGYDL_DEFAULT_DIR: root }, async () => {
+    const outside = path.join(tmpdir(), 'agydl-allowed-outside');
+    await assert.rejects(resolveDownloadDir(outside), /超出默认下载目录/);
+    process.env.AGYDL_ALLOW_ANY_DIR = '1';
+    assert.equal(await resolveDownloadDir(outside), outside);
+  }));
+});
+
+test('符号链接或目录联接不能把保存目录带出默认下载目录', async t => {
+  await withTempDir(async root => {
+    const outside = await mkdtemp(path.join(tmpdir(), 'agydl-outside-'));
+    const link = path.join(root, 'link');
+    try {
+      await symlink(outside, link, 'junction');
+    } catch (error) {
+      await rm(outside, { force: true, recursive: true });
+      return t.skip(`无法创建目录联接：${error.code}`);
+    }
+    try {
+      await withEnv({ AGYDL_DEFAULT_DIR: root, AGYDL_ALLOW_ANY_DIR: undefined }, async () => {
+        await assert.rejects(resolveDownloadDir(link), /符号链接或目录联接/);
+        await assert.rejects(resolveDownloadDir(path.join(link, 'x.bin')), /符号链接或目录联接/);
+      });
+    } finally {
+      await rm(outside, { force: true, recursive: true });
+    }
+  });
+});
+
+test('blockedHost 拦截回环、内网和链路本地地址', () => {
+  for (const host of [
+    'localhost', 'sub.localhost', '127.0.0.1', '127.5.5.5', '10.1.2.3', '172.16.0.1', '172.31.255.255',
+    '192.168.1.1', '169.254.1.1', '0.0.0.0', '100.64.0.1', '[::1]', '[::]', '[fc00::1]', '[fd12:3456::1]',
+    '[fe80::1]', '[::ffff:127.0.0.1]', '[::ffff:10.0.0.1]',
+  ]) {
+    assert.equal(blockedHost(host), true, host);
+  }
+  for (const host of ['example.com', '8.8.8.8', '172.32.0.1', '192.169.0.1', '[2001:4860:4860::8888]']) {
+    assert.equal(blockedHost(host), false, host);
+  }
+});
+
+test('默认拒绝下载本机与内网地址，磁力链接和显式开关除外', async () => {
+  await withEnv({ AGYDL_ALLOW_PRIVATE_NET: undefined }, async () => {
+    await assert.rejects(assertNetworkAllowed('http://127.0.0.1:8080/a.bin'), /本机与内网/);
+    await assert.rejects(assertNetworkAllowed('https://localhost/a.bin'), /本机与内网/);
+    await assert.rejects(assertNetworkAllowed('http://192.168.0.5/a.bin'), /本机与内网/);
+    await assert.rejects(assertNetworkAllowed('http://[::1]/a.bin'), /本机与内网/);
+    await assert.doesNotReject(assertNetworkAllowed('magnet:?xt=urn:btih:0123456789abcdef'));
+  });
+  await withEnv({ AGYDL_ALLOW_PRIVATE_NET: '1' }, async () => {
+    await assert.doesNotReject(assertNetworkAllowed('http://127.0.0.1:8080/a.bin'));
+    await assert.doesNotReject(assertNetworkAllowed('http://10.0.0.1/a.bin'));
+  });
+});
+
+test('只读查询不创建目录，也不拉起 aria2c', async () => {
+  await withTempDir(async dir => {
+    const data = path.join(dir, 'data');
+    const engine = new Aria2Manager(data);
+    const view = await peekSnapshot(engine);
+    assert.deepEqual(view, offlineSnapshot());
+    assert.equal(view.engine.running, false);
+    assert.equal(view.engine.port, 0);
+    await assert.rejects(stat(data), error => error.code === 'ENOENT');
+    await assert.rejects(stat(path.join(data, 'rpc-state.json')), error => error.code === 'ENOENT');
+  });
+});
+
+test('redactUrl 抹掉 URL 里的凭据', () => {
+  assert.deepEqual(redactUrl('https://example.com/a.bin'), { url: 'https://example.com/a.bin', redacted: false });
+  const signed = redactUrl('https://example.com/a.bin?X-Amz-Signature=abc123&token=t0ken&file=keep&part=1');
+  assert.equal(signed.redacted, true);
+  assert.match(signed.url, /^https:\/\/example\.com\/a\.bin\?/);
+  assert.match(signed.url, /X-Amz-Signature=REDACTED/);
+  assert.match(signed.url, /token=REDACTED/);
+  assert.doesNotMatch(signed.url, /abc123|secret-value/);
+  const camel = redactUrl('https://example.com/a.bin?accessToken=abc123');
+  assert.equal(camel.redacted, true);
+  assert.equal(camel.url, 'https://example.com/a.bin?accessToken=REDACTED');
+  const basic = redactUrl('https://alice:hunter2@example.com/a.bin');
+  assert.equal(basic.redacted, true);
+  assert.doesNotMatch(basic.url, /hunter2|alice/);
+});
+
+test('任务记录不保存请求头和代理，只留脱敏后的地址', () => {
+  const plain = jobRecord({ url: 'https://example.com/a.bin', dir: '/d', out: 'a.bin' });
+  assert.deepEqual(plain, { url: 'https://example.com/a.bin', dir: '/d', out: 'a.bin', split: undefined, credentials: false });
+
+  const authenticated = jobRecord({
+    url: 'https://example.com/a.bin?sig=abc123', dir: '/d',
+    headers: ['Authorization: Bearer abc123'], proxy: 'http://user:pw@127.0.0.1:8080',
+  });
+  assert.equal(authenticated.headers, undefined);
+  assert.equal(authenticated.proxy, undefined);
+  assert.equal(authenticated.credentials, true);
+  assert.doesNotMatch(authenticated.url, /abc123/);
+  assert.doesNotMatch(JSON.stringify(authenticated), /Bearer|user:pw/);
 });
 
 test('taskInfo 汇总进度、速度和剩余时间', () => {

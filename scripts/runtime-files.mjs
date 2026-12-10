@@ -11,6 +11,7 @@ const pluginFiles = [
   'package.json',
   'package-lock.json',
   'LICENSE',
+  'THIRD_PARTY_NOTICES.md',
   'README.md',
   'README.zh-CN.md',
   'CHANGELOG.md',
@@ -61,6 +62,7 @@ function* packageFiles(dir, prefix) {
 export function runtimeFiles(dependencyRoot) {
   const files = new Map(pluginFiles.map(name => [name, releaseFile(root, name)]));
   assert(lstatSync(files.get('dist/app.html')).size > 0, 'dist/app.html is empty. Run npm run build.');
+  assert(lstatSync(files.get('THIRD_PARTY_NOTICES.md')).size > 0, 'THIRD_PARTY_NOTICES.md is empty.');
   const lock = readLockfile();
   for (const name of Object.keys(lock.packages).sort()) {
     const entry = lock.packages[name];

@@ -27,7 +27,7 @@ MCP 服务（`src/server.mjs`）和 CLI（`bin/agydl.mjs`）连的是同一个�
 2. 用 PowerShell 执行下面的命令，把示例文件名换成下载的文件名。ZIP 已包含构建好的面板和生产依赖。
 
 ```powershell
-$zip = 'antigravity-download-monitor-v1.0.0-windows-x64-plugin.zip'
+$zip = 'antigravity-download-monitor-v1.0.1-windows-x64-plugin.zip'
 $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
 if ("$hash  $zip" -cne (Get-Content -Raw -LiteralPath SHA256SUMS.txt).TrimEnd()) {
     throw '发布包 SHA-256 校验失败。'
@@ -36,7 +36,7 @@ Expand-Archive -LiteralPath $zip -DestinationPath .\download-monitor-release
 pwsh -NoProfile -File .\download-monitor-release\scripts\install.ps1
 ```
 
-脚本会用 `agy plugin validate --strict` 校验插件，安装到 `%USERPROFILE%\.gemini\config\plugins\download-monitor` 并启用。命令行入口 `agydl.cmd` 安装到 `%USERPROFILE%\.local\bin`，脚本会将这个目录加入用户 `PATH`。安装后重启 Antigravity，并在新终端里使用 `agydl`。
+脚本会用 `agy plugin validate --strict` 校验插件，安装到 `%USERPROFILE%\.gemini\config\plugins\download-monitor` 并启用。命令行入口 `agydl.cmd` 安装到 `%USERPROFILE%\.local\bin`，脚本会将这个目录加入用户 `PATH`。安装后重启 Antigravity，并在新终端里使用 `agydl`。升级时，之前由本插件写入的 `agydl.cmd` 会被直接覆盖；来自别处的同名启动脚本仍然会中止安装。中途失败时，旧的插件目录、启动脚本和用户 `PATH` 都会还原。
 
 ### 从源码安装
 
@@ -73,7 +73,9 @@ agydl pause|resume|cancel <gid> [--json]
 
 `--json` 时 JSON 走 stdout，进度行走 stderr，所以下载还没结束也能用 `agydl status --json | ConvertFrom-Json` 取结果。下载失败或被取消时退出码是 1。取消会保留已经下载的部分，服务器支持 Range 时继续下载会接着传。
 
-面板的已停止区域显示最近 100 条记录，顶部的计数来自引擎，统计的是全部任务。aria2c 会定期保存进行中的下载，已停止的记录随 aria2c 进程退出而清除。
+面板把任务分成四组：下载中、排队中、已暂停、已结束。暂停的任务不会再混进进行中的分组里。已结束一组显示最近 100 条记录，顶部的计数来自引擎，统计的是全部任务。aria2c 会定期保存进行中的下载，已结束的记录随 aria2c 进程退出而清除。
+
+命令行默认同样只能写进 `AGYDL_DEFAULT_DIR`，默认同样拒绝本机与内网地址。`agydl status` 是你明确要查队列，所以 aria2c 没运行时它仍会启动；想要完全不启动任何东西的查询，请用 MCP 的只读工具。
 
 ## MCP 工具
 
@@ -81,11 +83,11 @@ agydl pause|resume|cancel <gid> [--json]
 
 | 工具 | 作用 |
 | --- | --- |
-| `open_download_monitor` | 在侧边栏或全页打开面板，并返回当前队列。 |
+| `open_download_monitor` | 在侧边栏或全页打开面板，并返回当前队列。只读，不会启动 aria2c。 |
 | `start_download` | 提交 URL，可传 `output_path`、`filename`、`headers`、`proxy`、`wait`。不带 URL 调用时只打开面板。 |
-| `list_downloads` | 返回进行中、排队和已停止的任务以及全局速度。 |
+| `list_downloads` | 返回下载中、排队中、已暂停和已结束的任务以及全局速度。只读，不会启动 aria2c。 |
 | `control_download` | 按 GID 暂停、继续、取消或重试一个任务。 |
-| `app_poll_status` | 面板轮询。 |
+| `app_poll_status` | 面板轮询。只读，不会启动 aria2c。 |
 | `app_add_download` | 面板里的地址框：URL 加可选目录。 |
 | `app_pause` | 暂停卡片上的任务。 |
 | `app_resume` | 继续已暂停的任务。 |
@@ -93,13 +95,17 @@ agydl pause|resume|cancel <gid> [--json]
 | `app_retry` | 重新提交失败或已取消的任务。 |
 | `app_clear_stopped` | 清空已完成记录，保留失败任务和磁盘上的文件。 |
 
-只有失败和已取消的任务能重试。原始的 URL、目录、文件名、请求头和代理都取自任务记录。
+只有失败和已取消的任务能重试，而且只对没有带凭据的任务有效。用了 `headers`、`proxy` 或带签名地址的任务不能自动重试，因为凭据没有保存，请重新提交下载地址。
+
+三个只读工具在 aria2c 没运行时返回离线状态和空列表，不会建目录、不会抢启动锁、也不会拉起进程。提交下载、暂停、继续、取消、重试和清空记录仍然会在需要时启动 aria2c。
 
 ## 环境变量
 
 | 变量 | 作用 |
 | --- | --- |
-| `AGYDL_DEFAULT_DIR` | 没给 `-o` 或 `output_path` 时的保存目录。默认是用户主目录下的 `Downloads`。 |
+| `AGYDL_DEFAULT_DIR` | 没给 `-o` 或 `output_path` 时的保存目录。默认是用户主目录下的 `Downloads`。默认情况下这也是唯一允许写入的位置。 |
+| `AGYDL_ALLOW_ANY_DIR` | 设为 `1` 才允许保存到 `AGYDL_DEFAULT_DIR` 之外。默认关闭。 |
+| `AGYDL_ALLOW_PRIVATE_NET` | 设为 `1` 才允许本机与内网地址。默认关闭。 |
 | `ARIA2C_PATH` | aria2c 可执行文件的路径。优先于插件的 `bin/`、`~/.local/bin/` 和 `PATH`。 |
 | `AGYDL_DATA_DIR` | 引擎状态、aria2 会话和任务记录的目录。缺省时依次用 `PLUGIN_DATA`、插件目录下的 `data/`。 |
 | `PLUGIN_DATA` | 宿主传进来的插件数据目录，作用同 `AGYDL_DATA_DIR`，优先级更低。 |
@@ -111,9 +117,17 @@ agydl pause|resume|cancel <gid> [--json]
 
 ## 安全与隐私
 
-所有操作都以你的账户权限运行。下载工具接受任意目标路径，所以能调用 `start_download` 或 `app_add_download` 的模型，可以把文件写到你有权写的任何位置。不是你主动要求的下载，先看清路径再放行。
+所有操作都以你的账户权限运行。下面这些默认限制，决定了能调用下载工具的模型最多能碰到什么。
 
-下载任务会写入引擎数据目录的 `jobs/<gid>.json`，记录 URL、保存位置、请求头（headers）和代理参数，供重试使用。`Authorization`、`Cookie`、带签名的 URL 和代理凭据都可能留在本机。目录里还有 `aria2.session` 和 `rpc-state.json`，后者保存仅在本机回环地址监听的 RPC 服务的 PID 和密钥。
+**文件写到哪里。** `start_download`、`app_add_download` 和 `agydl -o` 只接受 `AGYDL_DEFAULT_DIR` 及其子目录里的目标。指向别处的绝对路径、`..` 穿越，以及通过符号链接或目录联接跳出根目录的路径，都会在建目录之前被拒绝。确实需要写到别处时，设置 `AGYDL_ALLOW_ANY_DIR=1`。
+
+**会连哪些主机。** 默认拒绝主机名是 `localhost`、回环地址、链路本地地址，或落在 `10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`169.254.0.0/16`、`100.64.0.0/10` 以及对应 IPv6 网段的地址；域名会先解析，解析到这些地址同样拒绝。确实需要时，设置 `AGYDL_ALLOW_PRIVATE_NET=1`。
+
+aria2c 自身的回环限制只作用于 JSON-RPC：`--rpc-listen-all=false` 让控制端口只监听 `127.0.0.1`，它不限制下载流量。磁力链接和 BT 任务会让 aria2c 按 BitTorrent 的 P2P 和 DHT 机制连到公网，这一点和装不装本插件无关。
+
+**哪些东西会落盘。** 下载任务记录在引擎数据目录的 `jobs/<gid>.json`。记录里只有保存位置、文件名、分片数和脱敏后的显示 URL。请求头和代理一律不写，URL 里的敏感参数（`token`、`sig`、`signature`、`X-Amz-Signature`、`key`、`auth`、`secret` 等）和用户名密码会被替换成 `REDACTED`。正因为凭据没了，这类任务失败后不会自动重试。
+
+数据目录里还有 aria2c 自己写的 `aria2.session`，以及保存仅在本机回环地址监听的 RPC 服务的 PID 和密钥的 `rpc-state.json`。aria2c 会把未完成下载的地址写进会话文件，所以带签名的地址在下载没结束前仍可能留在那里。请把数据目录当敏感目录处理，想彻底清掉队列时直接删掉它。
 
 - 桌面端和默认的 `agydl` 启动脚本使用 `%USERPROFILE%\.gemini\antigravity\plugin_data\download-monitor`。CLI 宿主默认目录 `%USERPROFILE%\.gemini\antigravity-cli\plugin_data\download-monitor` 也会共用桌面端引擎。
 - 独立运行时按 `--data-dir`、`AGYDL_DATA_DIR`、`PLUGIN_DATA` 的设置选目录，最后回退到插件目录里的 `data/`。上面的环境变量表也列出了覆盖路径的选项。
@@ -131,6 +145,6 @@ npm run test:e2e  # 真实 aria2c、CLI 和 stdio MCP
 
 ## 许可证
 
-MIT，见 [LICENSE](LICENSE)。
+MIT，见 [LICENSE](LICENSE)。打进包里的第三方组件列在 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)，发布 ZIP 里也带着这份文件。
 
 依赖：[aria2](https://github.com/aria2/aria2)、[MCP SDK](https://github.com/modelcontextprotocol/typescript-sdk)、[MCP Apps](https://github.com/modelcontextprotocol/ext-apps)、[proper-lockfile](https://github.com/moxystudio/node-proper-lockfile)。
