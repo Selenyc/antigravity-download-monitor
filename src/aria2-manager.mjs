@@ -148,26 +148,13 @@ export async function assertNetworkAllowed(value) {
   }
 }
 
-const SENSITIVE_PARTS = new Set([
-  'token', 'secret', 'signature', 'sig', 'auth', 'authorization', 'password', 'passwd', 'pwd',
-  'credential', 'credentials', 'key', 'apikey', 'session', 'sessionid', 'otp', 'hmac',
-]);
-
-function sensitiveParam(name) {
-  return String(name)
-    .replace(/([a-z\d])([A-Z])/g, '$1 $2')
-    .toLowerCase()
-    .split(/[^a-z\d]+/)
-    .some(part => SENSITIVE_PARTS.has(part));
-}
-
 // Returns the URL safe to keep on disk, plus whether anything had to be hidden.
 export function redactUrl(value) {
   let url;
   try {
     url = new URL(value);
   } catch {
-    return { url: value, redacted: false };
+    return { url: '', redacted: true };
   }
   let redacted = false;
   if (url.username || url.password) {
@@ -176,8 +163,12 @@ export function redactUrl(value) {
     redacted = true;
   }
   for (const name of new Set(url.searchParams.keys())) {
-    if (!sensitiveParam(name)) continue;
+    if (url.protocol === 'magnet:' && name === 'xt') continue;
     url.searchParams.set(name, 'REDACTED');
+    redacted = true;
+  }
+  if (url.hash) {
+    url.hash = '';
     redacted = true;
   }
   return { url: redacted ? url.href : value, redacted };
@@ -345,12 +336,10 @@ export class Aria2Manager {
       }
       await mkdir(defaultDir(), { recursive: true });
       const executable = await findAria2();
-      const session = path.join(this.engineDir, 'aria2.session');
-      await writeFile(session, '', { flag: 'a', mode: 0o600 });
       let startPort = 16800;
       for (let attempt = 0; attempt < 2; attempt++) {
         const port = await availablePort(startPort);
-        const connection = await this.#launch(executable, session, port);
+        const connection = await this.#launch(executable, port);
         if (connection) return await this.#remember(connection);
         startPort = port + 1;
       }
@@ -362,6 +351,15 @@ export class Aria2Manager {
 
   async #remember(connection) {
     const { version, ...state } = connection;
+    const token = 'token:' + state.secret;
+    const options = await rpc(state, 'aria2.getGlobalOption', [token]);
+    if (options['save-session']) {
+      await rpc(state, 'aria2.changeGlobalOption', [token, { 'save-session': '' }]);
+      const verified = await rpc(state, 'aria2.getGlobalOption', [token]);
+      if (verified['save-session']) {
+        throw new Error('无法关闭旧 aria2c 的会话保存，请退出旧引擎后重试。');
+      }
+    }
     if (!samePath(this.engineDir, this.dataDir)) {
       await mkdir(this.dataDir, { recursive: true });
       const alias = path.join(this.dataDir, 'rpc-state.json');
@@ -372,7 +370,7 @@ export class Aria2Manager {
     return this.connection;
   }
 
-  async #launch(executable, session, port) {
+  async #launch(executable, port) {
     const secret = randomBytes(24).toString('hex');
     const dir = defaultDir();
     const args = [
@@ -380,8 +378,8 @@ export class Aria2Manager {
       `--rpc-listen-port=${port}`, `--rpc-secret=${secret}`, `--dir=${dir}`,
       '--continue=true', '--max-connection-per-server=16', '--split=16', '--min-split-size=1M',
       '--file-allocation=none', '--auto-file-renaming=true', '--max-concurrent-downloads=5',
-      '--max-download-result=1000', `--input-file=${session}`, `--save-session=${session}`,
-      '--save-session-interval=5',
+      // Native aria2 sessions include unredacted URLs and headers.
+      '--max-download-result=1000',
     ];
     const child = spawn(executable, args, {
       detached: true, stdio: 'ignore', windowsHide: true, env: engineEnvironment(),
@@ -542,13 +540,12 @@ export class Aria2Manager {
       if (!['error', 'removed'].includes(task.status)) throw new Error('仅可重试失败或已取消的任务。');
       const job = await readJson(file);
       if (!job) throw new Error('找不到此任务的原始下载参数，请重新提交下载地址。');
-      if (job.headers || job.proxy || job.credentials) {
-        // Records written by v1.0.0 kept credentials in plain text: scrub them before refusing.
-        if (job.headers || job.proxy) {
-          const { url: displayUrl } = redactUrl(String(job.url ?? ''));
-          await writeJson(file, { url: displayUrl, dir: job.dir, out: job.out, split: job.split, credentials: true });
+      const safeRecord = jobRecord(job);
+      if (job.credentials || safeRecord.credentials) {
+        if (job.headers || job.proxy || safeRecord.url !== job.url) {
+          await writeJson(file, { ...safeRecord, credentials: true });
         }
-        throw new Error('此任务带有请求头、代理或带签名的地址，出于安全考虑没有保存凭据，无法自动重试。请重新提交下载地址。');
+        throw new Error('此任务带有凭据、代理或 URL 参数，出于安全考虑无法自动重试。请重新提交下载地址。');
       }
       const newGid = await this.addUri(job.url, job);
       await this.removeDownloadResult(gid).catch(() => {});

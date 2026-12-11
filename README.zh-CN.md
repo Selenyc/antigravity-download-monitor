@@ -107,7 +107,7 @@ agydl pause|resume|cancel <gid> [--json]
 | `AGYDL_ALLOW_ANY_DIR` | 设为 `1` 才允许保存到 `AGYDL_DEFAULT_DIR` 之外。默认关闭。 |
 | `AGYDL_ALLOW_PRIVATE_NET` | 设为 `1` 才允许本机与内网地址。默认关闭。 |
 | `ARIA2C_PATH` | aria2c 可执行文件的路径。优先于插件的 `bin/`、`~/.local/bin/` 和 `PATH`。 |
-| `AGYDL_DATA_DIR` | 引擎状态、aria2 会话和任务记录的目录。缺省时依次用 `PLUGIN_DATA`、插件目录下的 `data/`。 |
+| `AGYDL_DATA_DIR` | 引擎状态和任务记录的目录。缺省时依次用 `PLUGIN_DATA`、插件目录下的 `data/`。 |
 | `PLUGIN_DATA` | 宿主传进来的插件数据目录，作用同 `AGYDL_DATA_DIR`，优先级更低。 |
 | `AGYDL_INSTALLED_ROOT` | 已安装插件的根目录。`agydl.cmd` 在同目录找不到 `agydl.mjs` 时回退到这里；管理器也用它判断 CLI 是否该共用桌面端引擎。 |
 | `AGYDL_DESKTOP_DATA_DIR` | 覆盖桌面端宿主的数据目录，默认是 `~/.gemini/antigravity/plugin_data/download-monitor`。 |
@@ -125,9 +125,9 @@ agydl pause|resume|cancel <gid> [--json]
 
 aria2c 自身的回环限制只作用于 JSON-RPC：`--rpc-listen-all=false` 让控制端口只监听 `127.0.0.1`，它不限制下载流量。磁力链接和 BT 任务会让 aria2c 按 BitTorrent 的 P2P 和 DHT 机制连到公网，这一点和装不装本插件无关。
 
-**哪些东西会落盘。** 下载任务记录在引擎数据目录的 `jobs/<gid>.json`。记录里只有保存位置、文件名、分片数和脱敏后的显示 URL。请求头和代理一律不写，URL 里的敏感参数（`token`、`sig`、`signature`、`X-Amz-Signature`、`key`、`auth`、`secret` 等）和用户名密码会被替换成 `REDACTED`。正因为凭据没了，这类任务失败后不会自动重试。
+**哪些东西会落盘。** 下载任务记录在引擎数据目录的 `jobs/<gid>.json` 里，内容包括保存位置、文件名、分片数和脱敏后的显示 URL。请求头和代理设置留在内存中。显示 URL 会用 `REDACTED` 遮住参数值，去掉用户名、密码和片段，保留磁力链接的主题参数 `xt`。需要重试已脱敏的任务时，请重新提交原链接。
 
-数据目录里还有 aria2c 自己写的 `aria2.session`，以及保存仅在本机回环地址监听的 RPC 服务的 PID 和密钥的 `rpc-state.json`。aria2c 会把未完成下载的地址写进会话文件，所以带签名的地址在下载没结束前仍可能留在那里。请把数据目录当敏感目录处理，想彻底清掉队列时直接删掉它。
+新版只在内存中保留运行队列，接入旧 aria2c 时会先关闭会话保存，再提交新任务。引擎运行期间可以正常暂停和继续。引擎退出后重新提交原链接即可尝试接着下载已有分片。旧版留下的 `aria2.session` 可能含敏感信息，请在旧引擎退出后单独清理。
 
 - 桌面端和默认的 `agydl` 启动脚本使用 `%USERPROFILE%\.gemini\antigravity\plugin_data\download-monitor`。CLI 宿主默认目录 `%USERPROFILE%\.gemini\antigravity-cli\plugin_data\download-monitor` 也会共用桌面端引擎。
 - 独立运行时按 `--data-dir`、`AGYDL_DATA_DIR`、`PLUGIN_DATA` 的设置选目录，最后回退到插件目录里的 `data/`。上面的环境变量表也列出了覆盖路径的选项。

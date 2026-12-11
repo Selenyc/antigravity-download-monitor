@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.0.2
+
+- aria2 no longer saves or loads raw session files. When reconnecting to an older engine, the plugin disables its session saving before adding new jobs.
+- Job records mask query values and omit fragments. Pause and resume continue to work while the engine is running. After an engine restart, resubmit the original link to resume any partial file.
+
 ## v1.0.1
 
 Security and wording fixes before the first public announcement.

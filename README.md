@@ -73,7 +73,7 @@ A download waits for completion unless you pass `--no-wait`, which queues it and
 
 With `--json`, JSON goes to stdout and progress lines go to stderr, so `agydl status --json | ConvertFrom-Json` works while a download is still running. The exit code is 1 when the download ends in error or is removed. Cancelling keeps the part already downloaded, and resuming continues from it when the server supports ranges.
 
-The panel groups tasks into four sections: downloading, queued, paused and finished. Paused tasks are kept out of the running sections. The finished section lists the 100 most recent records; the counters in the header come from the engine and cover everything. aria2c saves active downloads periodically, and stopped records disappear when the aria2c process exits.
+The panel groups tasks into four sections: downloading, queued, paused and finished. Paused tasks are kept out of the running sections. The finished section lists the 100 most recent records; the counters in the header come from the engine and cover everything. The live queue is held in memory. Pausing and resuming work while aria2c is running. After the engine stops, submit the original URL again to continue any partial file.
 
 The CLI writes only inside `AGYDL_DEFAULT_DIR` by default and refuses loopback and private-network URLs by default, the same way the MCP tools do. `agydl status` still starts aria2c when it is not running, because you asked for the queue explicitly; use the MCP read-only tools if you want a query that never starts anything.
 
@@ -107,7 +107,7 @@ The three read-only tools report an offline engine with empty lists when aria2c 
 | `AGYDL_ALLOW_ANY_DIR` | Set to `1` to allow output paths outside `AGYDL_DEFAULT_DIR`. Off by default. |
 | `AGYDL_ALLOW_PRIVATE_NET` | Set to `1` to allow loopback and private-network URLs. Off by default. |
 | `ARIA2C_PATH` | Path to the aria2c binary. Checked before the plugin's `bin/`, `~/.local/bin/` and `PATH`. |
-| `AGYDL_DATA_DIR` | Directory for engine state, the aria2 session and job records. Falls back to `PLUGIN_DATA`, then to `data/` inside the plugin. |
+| `AGYDL_DATA_DIR` | Directory for engine state and job records. Falls back to `PLUGIN_DATA`, then to `data/` inside the plugin. |
 | `PLUGIN_DATA` | Data directory supplied by the host. Same role as `AGYDL_DATA_DIR`, lower priority. |
 | `AGYDL_INSTALLED_ROOT` | Root of the installed plugin. `agydl.cmd` falls back to it when `agydl.mjs` is not next to it, and the manager uses it to decide whether the CLI shares the desktop engine. |
 | `AGYDL_DESKTOP_DATA_DIR` | Overrides the desktop host data directory, `~/.gemini/antigravity/plugin_data/download-monitor`. |
@@ -125,9 +125,9 @@ Everything runs with your user account. The defaults below limit what a model th
 
 The loopback restriction on aria2c itself applies to its JSON-RPC listener only: `--rpc-listen-all=false` keeps the control port on `127.0.0.1`. It does not restrict download traffic. A magnet link or a torrent makes aria2c open BitTorrent peer and DHT connections to the public internet, exactly as it would without this plugin.
 
-**What is written to disk.** Download jobs are recorded in `jobs/<gid>.json` under the engine data directory. The record keeps the output location, the file name, the split count and a display URL. Request headers and the proxy are never written, and sensitive query parameters (`token`, `sig`, `signature`, `X-Amz-Signature`, `key`, `auth`, `secret` and similar) plus any URL user info are replaced with `REDACTED`. Because the credentials are gone, such a job is not retried automatically after a failure.
+**What is written to disk.** Job records in `jobs/<gid>.json` hold the output location, file name, split count, and display URL. Request headers and proxy settings stay in memory. The display URL masks query values with `REDACTED`, removes user info and fragments, and retains the magnet exact topic. Resubmit the original URL to retry a job with redacted details.
 
-The data directory also holds `aria2.session`, written by aria2c itself, and `rpc-state.json` with the PID and secret of the loopback-only RPC server. aria2c saves unfinished download URLs in its session file, so a signed URL can still be there while the download is unfinished. Treat the data directory as sensitive and remove it when you want the queue gone.
+The engine keeps the live queue in memory. When reconnecting to an older engine, the plugin disables session saving before adding new jobs. The data directory still contains the loopback RPC state. Older installations may retain an `aria2.session` with URLs or credentials. Stop the old engine before cleaning up that file.
 
 - The desktop and the standard `agydl` launcher use `%USERPROFILE%\.gemini\antigravity\plugin_data\download-monitor.` The default CLI host path, `%USERPROFILE%\.gemini\antigravity-cli\plugin_data\download-monitor`, shares the desktop engine.
 - Standalone runs use the configured `--data-dir`, `AGYDL_DATA_DIR` or `PLUGIN_DATA`, or fall back to `data/` under the plugin root. See the environment variables above for overrides.

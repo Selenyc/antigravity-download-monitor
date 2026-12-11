@@ -222,6 +222,7 @@ test('Windows aria2c、agydl 与 stdio MCP', { timeout: 50000 }, async t => {
       assert.equal(job.proxy, undefined);
       assert.equal(job.credentials, true);
       assert.match(job.url, /token=REDACTED/);
+      await assert.rejects(readFile(path.join(data, 'aria2.session')), { code: 'ENOENT' });
       const refused = await mcp.callTool({ name: 'app_retry', arguments: { gid: started.gid } });
       assert.ok(refused.isError, '带凭据的任务不应该自动重试');
       assert.match(refused.content[0].text, /凭据/);

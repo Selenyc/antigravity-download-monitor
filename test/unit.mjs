@@ -205,7 +205,11 @@ test('redactUrl 抹掉 URL 里的凭据', () => {
   assert.match(signed.url, /^https:\/\/example\.com\/a\.bin\?/);
   assert.match(signed.url, /X-Amz-Signature=REDACTED/);
   assert.match(signed.url, /token=REDACTED/);
-  assert.doesNotMatch(signed.url, /abc123|secret-value/);
+  assert.doesNotMatch(signed.url, /abc123|secret-value|file=keep|part=1/);
+  assert.deepEqual(redactUrl('magnet:?xt=urn:btih:sample'), {
+    url: 'magnet:?xt=urn:btih:sample', redacted: false,
+  });
+  assert.doesNotMatch(redactUrl('https://example.com/a.bin#opaque').url, /opaque/);
   const camel = redactUrl('https://example.com/a.bin?accessToken=abc123');
   assert.equal(camel.redacted, true);
   assert.equal(camel.url, 'https://example.com/a.bin?accessToken=REDACTED');
