@@ -27,9 +27,12 @@ The panel is one HTML file, `dist/app.html`, built from `ui/` and served as the 
 2. In PowerShell, replace the example filename below with the downloaded one. The archive already contains the built panel and production dependencies.
 
 ```powershell
-$zip = 'antigravity-download-monitor-v1.0.1-windows-x64-plugin.zip'
-$hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
-if ("$hash  $zip" -cne (Get-Content -Raw -LiteralPath SHA256SUMS.txt).TrimEnd()) {
+$checksum = (Get-Content -Raw -LiteralPath SHA256SUMS.txt).TrimEnd()
+if ($checksum -cnotmatch '^([0-9a-f]{64})  (antigravity-download-monitor-v\d+\.\d+\.\d+-windows-x64-plugin\.zip)$') {
+    throw 'Invalid SHA256SUMS.txt format.'
+}
+$zip = $Matches[2]
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant() -cne $Matches[1]) {
     throw 'Release checksum mismatch.'
 }
 Expand-Archive -LiteralPath $zip -DestinationPath .\download-monitor-release

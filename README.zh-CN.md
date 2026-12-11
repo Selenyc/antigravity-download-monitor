@@ -27,9 +27,12 @@ MCP 服务（`src/server.mjs`）和 CLI（`bin/agydl.mjs`）连的是同一个�
 2. 用 PowerShell 执行下面的命令，把示例文件名换成下载的文件名。ZIP 已包含构建好的面板和生产依赖。
 
 ```powershell
-$zip = 'antigravity-download-monitor-v1.0.1-windows-x64-plugin.zip'
-$hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
-if ("$hash  $zip" -cne (Get-Content -Raw -LiteralPath SHA256SUMS.txt).TrimEnd()) {
+$checksum = (Get-Content -Raw -LiteralPath SHA256SUMS.txt).TrimEnd()
+if ($checksum -cnotmatch '^([0-9a-f]{64})  (antigravity-download-monitor-v\d+\.\d+\.\d+-windows-x64-plugin\.zip)$') {
+    throw 'SHA256SUMS.txt 格式无效。'
+}
+$zip = $Matches[2]
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant() -cne $Matches[1]) {
     throw '发布包 SHA-256 校验失败。'
 }
 Expand-Archive -LiteralPath $zip -DestinationPath .\download-monitor-release
